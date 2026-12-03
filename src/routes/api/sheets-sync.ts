@@ -1,18 +1,25 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { APPS_SCRIPT_ENDPOINT, invalidateLobbyCache } from "@/lib/lobby.server";
 
-export const DEFAULT_APPS_SCRIPT_URL =
-  "https://script.google.com/macros/s/AKfycbxxMuFP5evxDx8vxd3BfCQgx73H88KTOB87AzbiCAEx69UVJE1qmoCMyF9KM9qljvAX/exec";
+export const DEFAULT_APPS_SCRIPT_URL = APPS_SCRIPT_ENDPOINT;
 
 interface SheetSyncPayload {
-  action: "append_order" | "log_chat" | "ping";
+  action: "append_order" | "log_chat" | "ping" | "upsert_media";
+  mediaCode?: string;
+  eventType?: string;
+  lang?: string;
+  linkedSku?: string;
+  directUrl?: string;
+  triggers?: string;
+  updatedBy?: string;
   order?: {
     id: string;
     sku: string;
     productName: string;
     unitLabel: string;
     quantity: number;
-    unitPrice: number;
-    estimatedCost: number;
+    unitPrice?: number;
+    estimatedCost?: number;
     warehouse: string;
     branchName: string;
     source: string;
@@ -40,39 +47,20 @@ export const Route = createFileRoute("/api/sheets-sync")({
   server: {
     handlers: {
       GET: async () => {
-        const webhookUrl = process.env.GOOGLE_SHEETS_WEBHOOK_URL || DEFAULT_APPS_SCRIPT_URL;
+        const webhookUrl = DEFAULT_APPS_SCRIPT_URL;
         try {
-          // Check ping on Google Apps Script
-          const pingRes = await fetch(`${webhookUrl}?action=ping`, {
-            method: "GET",
-            redirect: "follow",
-          });
-          const pingData = await pingRes.json().catch(() => null);
-
-          // Check products count on Google Apps Script
-          const prodRes = await fetch(`${webhookUrl}?action=products`, {
-            method: "GET",
-            redirect: "follow",
-          });
-          const prodData = (await prodRes.json().catch(() => null)) as {
-            count?: number;
-            products?: unknown[];
-          } | null;
+          const { getLobbyProductsCached } = await import("@/lib/lobby.server");
+          const { products, media, source } = await getLobbyProductsCached();
 
           return new Response(
             JSON.stringify({
               status: "connected",
               webhookUrl,
+              source,
               timestamp: new Date().toISOString(),
-              ping: pingData,
-              catalogCount: prodData?.count ?? 0,
-              sheets: [
-                "📊 דשבורד_בקרה",
-                "📦 קטלוג_מוצרים",
-                "🏗️ הזמנות_סניף_החרש",
-                "🏬 הזמנות_סניף_התלמיד",
-                "💬 יומן_שיחות_נועה",
-              ],
+              catalogCount: products.length,
+              mediaCount: media.length,
+              sheets: ["מילון_לוגיסט", "מאגר_מדיה"],
             }),
             {
               status: 200,
@@ -85,7 +73,6 @@ export const Route = createFileRoute("/api/sheets-sync")({
               status: "degraded",
               webhookUrl,
               error: String(err),
-              message: "Apps Script URL configured, ping failed",
             }),
             {
               status: 200,
@@ -97,7 +84,51 @@ export const Route = createFileRoute("/api/sheets-sync")({
       POST: async ({ request }) => {
         try {
           const body = (await request.json()) as SheetSyncPayload;
-          const webhookUrl = process.env.GOOGLE_SHEETS_WEBHOOK_URL || DEFAULT_APPS_SCRIPT_URL;
+          const webhookUrl = DEFAULT_APPS_SCRIPT_URL;
+
+          // 0. Bi-Directional Media Sync: upsert_media -> Apps Script (מאגר_מדיה + מילון_לוגיסט)
+          if (body.action === "upsert_media") {
+            const mediaPayload = {
+              action: "upsert_media",
+              mediaCode: body.mediaCode || "",
+              eventType: body.eventType || "מוצר",
+              lang: body.lang || "he",
+              linkedSku: body.linkedSku || "",
+              directUrl: body.directUrl || "",
+              triggers: body.triggers || "",
+              updatedBy: body.updatedBy || "ראמי מסארווה",
+            };
+
+            let syncedToSheet = false;
+            let remoteResult: unknown = null;
+            try {
+              const res = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify(mediaPayload),
+                redirect: "follow",
+                signal: AbortSignal.timeout(8000),
+              });
+              if (res.ok) {
+                remoteResult = await res.json().catch(() => ({ ok: true }));
+                syncedToSheet = true;
+              }
+            } catch (err) {
+              console.warn("upsert_media forwarding warning:", err);
+            }
+
+            invalidateLobbyCache();
+
+            return new Response(
+              JSON.stringify({
+                success: true,
+                syncedToSheet,
+                media: mediaPayload,
+                remoteResult,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
 
           // 1. Log chat to Apps Script
           if (body.action === "log_chat" && body.chat) {
@@ -108,7 +139,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
                   id: body.chat.id || `CHAT-${Date.now().toString(36)}`,
                   sku: body.chat.sku || "",
                   productName: body.chat.productName || "",
-                  branch: body.chat.branch || "סניף החרש (מחסן 4 - ראשי)",
+                  branch: body.chat.branch || "סניף החרש 10 (מחסן 4)",
                   question: body.chat.question || "",
                   answer: body.chat.answer || "",
                   quantity: body.chat.quantity || "",
@@ -137,7 +168,6 @@ export const Route = createFileRoute("/api/sheets-sync")({
                 { headers: { "Content-Type": "application/json" } },
               );
             } catch (chatErr) {
-              console.warn("Could not log chat to Google Sheets:", chatErr);
               return new Response(
                 JSON.stringify({
                   success: false,
@@ -162,7 +192,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
                   name: body.order?.productName,
                   quantity: body.order?.quantity,
                   unitLabel: body.order?.unitLabel,
-                  estimatedCost: body.order?.estimatedCost,
+                  estimatedCost: body.order?.estimatedCost ?? 0,
                   warehouse: body.order?.warehouse || body.order?.branchName,
                   branch: body.order?.branchName || body.order?.warehouse,
                   source: body.order?.source || "סריקת QR בנייד / PWA",
@@ -200,7 +230,6 @@ export const Route = createFileRoute("/api/sheets-sync")({
             }
           }
 
-          // Fallback confirmation: server accepts and acknowledges dual save
           return new Response(
             JSON.stringify({
               success: true,

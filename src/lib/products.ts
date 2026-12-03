@@ -15,18 +15,27 @@ export interface Product extends Partial<BaseProduct> {
   sku: string;
   name: string;
   category: BaseProduct["category"] | string;
-  basePrice: number;
+  basePrice?: number;
   unitLabel: string;
   supplier?: string;
   stockQuantity?: number;
   warehouseLocation?: string;
   preferredWarehouse?: WarehouseBranch | string;
+  branchType?: "harash" | "hatalmid";
   description?: string;
   image?: string;
   unitWeightKg?: number;
   requiresPalletDeposit?: boolean;
   palletCapacity?: number;
-  // Extended properties from Google Sheets / Lobby Signage
+  // Extended properties from מילון_לוגיסט & מאגר_מדיה
+  slangKeywords?: string;
+  techSpec?: string;
+  manufacturerUrl?: string;
+  deposit?: string;
+  driver?: string;
+  mediaCode?: string;
+  videoUrl?: string;
+  // Legacy / Signage extended properties
   brand?: string;
   price?: number;
   salePrice?: number;
@@ -382,5 +391,5 @@ export function searchProducts(query: string): Product[] {
 
 export function effectivePrice(p: Product | null | undefined): number {
   if (!p) return 0;
-  return p.basePrice;
+  return p.basePrice ?? 0;
 }

@@ -1,355 +1,471 @@
-import { type Companion, type Product } from "./products";
+// ============================================================================
+// Server Data Loader: מילון_לוגיסט + מאגר_מדיה Bi-Directional Sync
+// Spreadsheet ID: 1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw
+// ============================================================================
 
-const SHEET_ID = "1UUnQxlLuPAc5fVfTI277w9ByxFSwrD2giYkoXIPC7sI";
-const SHEET_TAB = "📦 קטלוג_מוצרים";
+import {
+  isMediaFlagActive,
+  isMediaWithinSchedule,
+  normalizeMediaUrl,
+  parseTriggers,
+  resolveProductImage,
+  type MediaRepoItem,
+} from "./media-repo";
+import { PRODUCTS_CATALOG, type Product } from "./products";
+
+export const SABAN_SPREADSHEET_ID = "1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw";
+export const LOGIST_TAB_NAME = "מילון_לוגיסט";
+export const MEDIA_TAB_NAME = "מאגר_מדיה";
+
+const ENV_WEBHOOK = process.env.GOOGLE_SHEETS_WEBHOOK_URL;
+export const APPS_SCRIPT_ENDPOINT =
+  ENV_WEBHOOK && ENV_WEBHOOK.startsWith("http")
+    ? ENV_WEBHOOK
+    : "https://script.google.com/macros/s/AKfycbxanu62n0on5fxgh2pkFNY-E4x4NwOm9dW6THfvOz11DIIi0kJq2YgvLgg0OAkJJneJ/exec";
+
+const LOGIST_GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SABAN_SPREADSHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(
+  LOGIST_TAB_NAME,
+)}`;
+
+const MEDIA_GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SABAN_SPREADSHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(
+  MEDIA_TAB_NAME,
+)}`;
+
 const CACHE_TTL_MS = 45_000;
 
-type CacheEntry = { at: number; products: Product[]; source: "sheets" };
+export type CacheEntry = {
+  at: number;
+  products: Product[];
+  media: MediaRepoItem[];
+  source: "apps_script" | "sheets_gviz" | "fallback";
+};
+
 let cache: CacheEntry | null = null;
 
-type GvizCell = { v?: unknown } | null;
+export function invalidateLobbyCache(): void {
+  cache = null;
+}
+
+type GvizCell = { v?: unknown; f?: string } | null;
 type GvizRow = { c: GvizCell[] };
 type GvizTable = { cols: { label?: string }[]; rows: GvizRow[] };
 
-function cellText(cell: GvizCell): string {
-  if (!cell || cell.v === null || cell.v === undefined) return "";
+function cellText(cell: GvizCell | undefined): string {
+  if (!cell) return "";
+  if (cell.v === null || cell.v === undefined) {
+    return cell.f ? String(cell.f).trim() : "";
+  }
   return String(cell.v).trim();
 }
 
-function num(value: string | number | undefined): number | undefined {
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (!value) return undefined;
-  const parsed = Number(String(value).replace(/[^\d.-]/g, ""));
+function skuText(cell: GvizCell | undefined): string {
+  if (!cell) return "";
+  if (cell.f && String(cell.f).trim()) {
+    return String(cell.f).trim();
+  }
+  if (cell.v === null || cell.v === undefined) return "";
+  return String(cell.v).trim();
+}
+
+function cellNum(cell: GvizCell | undefined): number | undefined {
+  if (!cell || cell.v === null || cell.v === undefined) return undefined;
+  if (typeof cell.v === "number") return Number.isFinite(cell.v) ? cell.v : undefined;
+  const parsed = Number(String(cell.v).replace(/[^\d.-]/g, ""));
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function list(value: string): string[] {
-  return value
-    .split(/[,|;]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function parseCompanions(raw: string): Companion[] {
-  if (!raw) return [];
-  return raw
-    .split("|")
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map((item) => {
-      const match = item.match(/(.+?)(?:\s*\(מק״ט\s*([^)]+)\))?$/);
-      if (match) {
-        return {
-          name: match[1]!.trim(),
-          sku: match[2]?.trim(),
-          reason: "מוצר משלים מומלץ",
-        };
-      }
-      return {
-        name: item,
-        reason: "מוצר משלים",
-      };
-    });
-}
-
-function rowToProduct(headers: string[], row: GvizRow): Product | null {
-  const get = (keyVariants: string[]) => {
-    for (const key of keyVariants) {
-      const index = headers.findIndex((h) => h.toLowerCase() === key.toLowerCase());
-      if (index !== -1) {
-        const val = cellText(row.c[index] ?? null);
-        if (val) return val;
-      }
-    }
-    return "";
+function mapWarehouseLabel(raw: string): {
+  label: string;
+  branchType: "harash" | "hatalmid";
+} {
+  const s = (raw || "").trim();
+  if (s.includes("1") || s.includes("התלמיד")) {
+    return {
+      label: "🏟️ סניף התלמיד 6 (מחסן 1)",
+      branchType: "hatalmid",
+    };
+  }
+  return {
+    label: "🏭 סניף החרש 10 (מחסן 4)",
+    branchType: "harash",
   };
+}
 
-  const sku = get(["מק״ט SKU", "sku", "מק״ט", 'מק"ט']);
-  const name = get(["שם המוצר", "name", "שם"]);
+function parseSlangAndTech(raw: string): {
+  slangKeywords: string;
+  techSpec: string;
+  manufacturerUrl?: string;
+  coverageNote?: string;
+  applicationMethod?: string;
+  standard?: string;
+} {
+  const text = (raw || "").trim();
+  if (!text) {
+    return { slangKeywords: "", techSpec: "" };
+  }
+
+  // Extract first https:// or http:// URL (often wrapped in parentheses)
+  const urlMatch = text.match(/https?:\/\/[^\s)>"']+/);
+  const manufacturerUrl = urlMatch ? urlMatch[0].replace(/[.,;)]+$/, "") : undefined;
+
+  // Split on "| מידע טכני:" or "| מפרט:"
+  const splitMatch = text.split(/\|\s*(?:מידע טכני|מפרט)\s*:/i);
+  const slangKeywords = (splitMatch[0] || "").trim();
+  const techRaw = splitMatch.slice(1).join(" | ").trim();
+
+  // Extract optional sub-hints for rich signage cards
+  const coverageMatch = techRaw.match(/כיסוי\s*:\s*([^|]+)/i);
+  const appMatch = techRaw.match(/יישום\s*:\s*([^|]+)/i);
+  const stdMatch = techRaw.match(/(ת״י\s*[\d\s,/]+|תקן\s*[^\s|,]+)/i);
+
+  return {
+    slangKeywords,
+    techSpec: techRaw,
+    manufacturerUrl,
+    coverageNote: coverageMatch?.[1]?.trim(),
+    applicationMethod: appMatch?.[1]?.trim(),
+    standard: stdMatch?.[1]?.trim(),
+  };
+}
+
+function parseGvizJson(text: string): GvizTable | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end === -1) return null;
+  const parsed = JSON.parse(text.slice(start, end + 1)) as { table?: GvizTable };
+  return parsed.table ?? null;
+}
+
+async function fetchMediaFromGviz(): Promise<MediaRepoItem[]> {
+  try {
+    const res = await fetch(MEDIA_GVIZ_URL, {
+      headers: { accept: "text/plain" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    const table = parseGvizJson(text);
+    if (!table?.rows?.length) return [];
+
+    const items: MediaRepoItem[] = [];
+    for (const row of table.rows) {
+      const c = row.c || [];
+      const mediaCode = cellText(c[0]);
+      if (!mediaCode) continue;
+
+      const eventType = cellText(c[1]);
+      const lang = cellText(c[2]) || "he";
+      const linkedSku = skuText(c[3]);
+      const directUrl = cellText(c[4]);
+      const startDate = cellText(c[5]) || undefined;
+      const endDate = cellText(c[6]) || undefined;
+      const priority = cellNum(c[7]) ?? 99;
+      const active = isMediaFlagActive(c[8]?.v ?? c[8]?.f ?? false);
+      const updatedBy = cellText(c[9]);
+      const rawTriggers = cellText(c[10]);
+
+      const normalizedUrl = normalizeMediaUrl(directUrl);
+
+      items.push({
+        mediaCode,
+        eventType,
+        lang,
+        linkedSku,
+        directUrl,
+        normalizedUrl,
+        startDate,
+        endDate,
+        priority,
+        active,
+        updatedBy,
+        triggers: parseTriggers(rawTriggers),
+        rawTriggers,
+      });
+    }
+
+    return items
+      .filter((item) => isMediaWithinSchedule(item))
+      .sort((a, b) => a.priority - b.priority);
+  } catch (err) {
+    console.warn("Could not fetch מאגר_מדיה from Google Sheets gviz:", err);
+    return [];
+  }
+}
+
+function mapLogistRowToProduct(row: GvizRow, mediaItems: MediaRepoItem[]): Product | null {
+  const c = row.c || [];
+  const sku = skuText(c[0]);
+  const name = cellText(c[1]);
   if (!sku || !name) return null;
 
-  const isActiveRaw = get(["פעיל בשילוט? (TRUE/FALSE)", "isActive", "פעיל"]);
-  const isActive =
-    isActiveRaw === ""
-      ? true
-      : !["false", "0", "לא", "no", "לֹא"].includes(isActiveRaw.toLowerCase());
+  const category = cellText(c[2]) || "כללי";
+  const unitLabel = cellText(c[3]) || "יחידה";
+  const slangAndTechRaw = cellText(c[4]);
+  const deposit = cellText(c[5]) || cellText(c[13]) || "ללא";
+  const weightKg = cellNum(c[6]);
+  const rawWarehouse = cellText(c[7]) || cellText(c[12]);
+  const driver = cellText(c[8]);
+  const mediaCode = cellText(c[14]) || undefined;
+  const rawImageUrl = cellText(c[15]);
+  const rawVideoUrl = cellText(c[16]) || undefined;
 
-  const rawCompanions = get(["מוצרים משלימים מחייבים", "companions", "מוצרים משלימים"]);
+  const { slangKeywords, techSpec, manufacturerUrl, coverageNote, applicationMethod, standard } =
+    parseSlangAndTech(slangAndTechRaw);
+
+  const wh = mapWarehouseLabel(rawWarehouse);
+  const validRawImg = rawImageUrl.startsWith("http") ? rawImageUrl : "";
+  const resolvedImage = resolveProductImage(sku, validRawImg, mediaItems);
+
+  const requiresPalletDeposit =
+    deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח");
 
   return {
     sku,
     name,
-    category: get(["קטגוריה", "category"]) || "כללי",
-    brand: get(["מותג", "brand"]) || "ח. סבן",
-    price: num(get(["מחירון (₪)", "price", "מחיר"])) ?? 0,
-    salePrice: num(get(["מחיר קבלן (₪)", "salePrice", "מחיר קבלן"])),
-    discountTag: get(["תגית מבצע", "discountTag", "מבצע"]) || undefined,
-    marketingPhrase: get(["הערת כיסוי", "marketingPhrase", "תיאור קצר"]) || `${name} — אספקה בסבן`,
-    image: (() => {
-      const raw = get(["קישור לתמונה", "image", "תמונה"]);
-      if (!raw) return "/assets/product-adhesive-bag.jpg";
-      if (raw.includes("saban-smart-signage.vercel.app/assets/")) {
-        return raw.replace(/https?:\/\/saban-smart-signage\.vercel\.app\/assets\//, "/assets/");
-      }
-      return raw;
-    })(),
-    mediaUrl:
-      get(["קישור לסרטון הדרכה (YouTube)", "mediaUrl", "סרטון"]) ||
-      "https://www.youtube.com/embed/ScMzIvxBSi4",
-    tdsUrl: get(["קישור TDS טכני", "tdsUrl", "tds"]) || undefined,
-    unitLabel: get(["יחידת אריזה", "packaging", "unitLabel"]) || "יחידה",
-    unitWeight: get(["משקל יחידה", "unitWeight", "משקל"]) || "",
-    unitsPerPallet: num(get(["יחידות במשטח", "unitsPerPallet"])),
-    palletDeposit: get(["פקדון משטח (₪)", "palletDeposit", "פקדון משטח"]) || undefined,
-    coveragePerUnitM2: num(get(["כושר כיסוי (מ״ר)", "coverageM2", "coveragePerUnitM2"])) ?? 1,
-    coverageNote: get(["הערת כיסוי", "coverageNote"]) || "",
-    openTime: get(["זמן פתוח / עבודה", "openTime"]) || undefined,
-    dryingTime: get(["זמן ייבוש", "dryingTime"]) || undefined,
-    applicationMethod: get(["שיטת יישום", "applicationMethod"]) || "",
-    standard: get(["תקן רשמי", "standard"]) || undefined,
-    substrates: list(get(["מצעים מאושרים", "substrates"])),
-    companions: parseCompanions(rawCompanions),
-    displayDuration: num(get(["displayDuration"])) ?? 25,
-    preferredWarehouse: get(["מחסן / סניף מועדף", "preferredWarehouse", "סניף מועדף"]) || undefined,
-    isActive,
+    category,
+    unitLabel,
+    brand: "ח. סבן",
+    // Strictly zero prices in catalog & QR signage
+    basePrice: 0,
+    price: 0,
+    slangKeywords,
+    techSpec,
+    manufacturerUrl,
+    tdsUrl: manufacturerUrl,
+    deposit,
+    palletDeposit: deposit !== "ללא" ? deposit : undefined,
+    requiresPalletDeposit,
+    unitWeightKg: weightKg,
+    unitWeight: weightKg ? `${weightKg} ק״ג` : "",
+    preferredWarehouse: wh.label,
+    warehouseLocation: wh.label,
+    branchType: wh.branchType,
+    driver: driver || undefined,
+    mediaCode,
+    image: resolvedImage,
+    videoUrl: rawVideoUrl,
+    mediaUrl: rawVideoUrl,
+    marketingPhrase: slangKeywords || `${name} — אספקה ממחסני ח. סבן`,
+    coverageNote: coverageNote || techSpec || slangKeywords || name,
+    coveragePerUnitM2: 1,
+    applicationMethod: applicationMethod || "",
+    standard,
+    substrates: [],
+    companions: [],
+    displayDuration: 25,
+    isActive: true,
   };
 }
 
-async function fetchFromAppsScript(): Promise<Product[] | null> {
-  const webhookUrl =
-    process.env.GOOGLE_SHEETS_WEBHOOK_URL ||
-    "https://script.google.com/macros/s/AKfycbxxMuFP5evxDx8vxd3BfCQgx73H88KTOB87AzbiCAEx69UVJE1qmoCMyF9KM9qljvAX/exec";
+async function fetchProductsFromAppsScript(mediaItems: MediaRepoItem[]): Promise<Product[] | null> {
   try {
-    const res = await fetch(`${webhookUrl}?action=products`, {
+    const res = await fetch(`${APPS_SCRIPT_ENDPOINT}?action=catalog_json`, {
       redirect: "follow",
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { success?: boolean; products?: Product[] };
-    if (data.success && Array.isArray(data.products) && data.products.length > 0) {
-      return data.products.map((p) => {
-        let image = p.image || "/assets/product-adhesive-bag.jpg";
-        if (image.includes("saban-smart-signage.vercel.app/assets/")) {
-          image = image.replace(
-            /https?:\/\/saban-smart-signage\.vercel\.app\/assets\//,
-            "/assets/",
-          );
-        }
-        return {
-          ...p,
-          image,
-          isActive: p.isActive !== false,
-          displayDuration: p.displayDuration || 25,
-          substrates: Array.isArray(p.substrates) ? p.substrates : [],
-          companions: Array.isArray(p.companions) ? p.companions : [],
-        };
+    const data = (await res.json()) as {
+      status?: string;
+      success?: boolean;
+      products?: Array<Record<string, unknown>>;
+    };
+
+    const rawList = Array.isArray(data.products) ? data.products : [];
+    if (rawList.length === 0) return null;
+
+    const mapped: Product[] = [];
+    for (const raw of rawList) {
+      const sku = String(raw["sku"] ?? raw["מק״ט"] ?? "").trim();
+      const name = String(raw["name"] ?? raw["שם"] ?? "").trim();
+      if (!sku || !name) continue;
+
+      const slangAndTechRaw = String(raw["slangAndTech"] ?? raw["keywords"] ?? "").trim();
+      const parsed = parseSlangAndTech(slangAndTechRaw);
+      const wh = mapWarehouseLabel(String(raw["warehouse"] ?? raw["preferredWarehouse"] ?? ""));
+      const deposit = String(raw["deposit"] ?? raw["palletDeposit"] ?? "ללא").trim();
+      const rawImage = String(raw["imageUrl"] ?? raw["image"] ?? "").trim();
+      const weightKg = Number(raw["weightKg"] ?? raw["unitWeightKg"]) || undefined;
+
+      mapped.push({
+        sku,
+        name,
+        category: String(raw["category"] ?? "כללי").trim(),
+        unitLabel: String(raw["unit"] ?? raw["unitLabel"] ?? "יחידה").trim(),
+        brand: "ח. סבן",
+        basePrice: 0,
+        price: 0,
+        slangKeywords: String(raw["keywords"] ?? parsed.slangKeywords ?? "").trim(),
+        techSpec: String(raw["techSpec"] ?? parsed.techSpec ?? "").trim(),
+        manufacturerUrl: parsed.manufacturerUrl,
+        tdsUrl: parsed.manufacturerUrl,
+        deposit,
+        palletDeposit: deposit !== "ללא" ? deposit : undefined,
+        requiresPalletDeposit:
+          deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח"),
+        unitWeightKg: weightKg,
+        unitWeight: weightKg ? `${weightKg} ק״ג` : "",
+        preferredWarehouse: wh.label,
+        warehouseLocation: wh.label,
+        branchType: wh.branchType,
+        driver: raw["driver"] ? String(raw["driver"]) : undefined,
+        mediaCode: raw["mediaCode"] ? String(raw["mediaCode"]) : undefined,
+        image: resolveProductImage(sku, rawImage.startsWith("http") ? rawImage : "", mediaItems),
+        marketingPhrase: parsed.slangKeywords || `${name} — אספקה ממחסני ח. סבן`,
+        coverageNote: parsed.coverageNote || parsed.techSpec || name,
+        coveragePerUnitM2: 1,
+        applicationMethod: parsed.applicationMethod || "",
+        standard: parsed.standard,
+        substrates: [],
+        companions: [],
+        displayDuration: 25,
+        isActive: true,
       });
     }
-  } catch (err) {
-    console.warn("Could not fetch products from Apps Script:", err);
-  }
-  return null;
-}
 
-async function fetchFromSheets(): Promise<Product[] | null> {
-  // 1. קריאה ישירה מ-Apps Script המקושר לגיליון 📦 קטלוג_מוצרים
-  const fromAppsScript = await fetchFromAppsScript();
-  if (fromAppsScript && fromAppsScript.length > 0) {
-    return fromAppsScript;
-  }
-
-  // 2. קריאה ישירה דרך Google Visualization API מגיליון 📦 קטלוג_מוצרים
-  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(
-    SHEET_TAB,
-  )}`;
-  try {
-    const res = await fetch(url, {
-      headers: { accept: "text/plain" },
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start === -1 || end === -1) return null;
-    const parsed = JSON.parse(text.slice(start, end + 1)) as { table?: GvizTable };
-    const table = parsed.table;
-    if (!table?.rows?.length) return null;
-    const headers = table.cols.map((col) => (col.label ?? "").trim());
-    const products = table.rows
-      .map((row) => rowToProduct(headers, row))
-      .filter((p): p is Product => p !== null);
-    return products.length ? products : null;
+    return mapped.length > 0 ? mapped : null;
   } catch (err) {
-    console.warn("Could not fetch products from Google Sheets gviz:", err);
+    console.warn("Apps Script catalog_json failed, falling back to GViz:", err);
     return null;
   }
 }
 
-const FALLBACK_PRODUCTS: Product[] = [
-  {
-    sku: "10701",
-    name: "סיקה טופ 107 (SikaTop Seal-107)",
-    category: "איטום",
-    brand: "סיקה (Sika)",
-    price: 185,
-    salePrice: 168,
-    discountTag: "מבצע קבלנים",
-    marketingPhrase: "איטום צמנטי אלסטי דו-רכיבי למאגרי מים, בריכות ומרפסות",
-    image: "/assets/product-adhesive-bag.jpg",
-    unitLabel: "ערכה (25 ק״ג)",
-    unitWeight: "25 ק״ג",
-    unitsPerPallet: 40,
-    palletDeposit: "משטח סבן תקני (מק״ט 60060)",
-    coveragePerUnitM2: 12.5,
-    coverageNote: "12.5 מ״ר לערכה (25 ק״ג) בשתי שכבות",
-    dryingTime: "24 שעות בין שכבות",
-    applicationMethod: "הברשה במברשת סיד או מריחה במאלג׳",
-    substrates: ["בטון", "טיח צמנטי", "בלוק בטון"],
-    companions: [
-      {
-        name: "סיקה לטקס SBR לרולקות",
-        sku: "10702",
-        reason: "חובה לרולקות בחיבורי רצפה-קיר ושיפור הדבקה",
-      },
-      { name: "רשת שריון פיברגלס", reason: "חובה להטמעה בין השכבות במוקדי עומס" },
-    ],
-    displayDuration: 25,
-    preferredWarehouse: "החרש 4",
-    isActive: true,
-  },
-  {
-    sku: "15181",
-    name: "טיט לריצוף 181 כרמית מיסטר פיקס 25 ק״ג (ריצופית)",
-    category: "מליטה וריצוף",
-    brand: "מיסטר פיקס (כרמית)",
-    price: 36,
-    salePrice: 32,
-    discountTag: "מחיר כמות",
-    marketingPhrase: "טיט צמנטי משופר פולימרים להדבקה ומילוי תחת אריחי ריצוף",
-    image: "/assets/product-adhesive-bag.jpg",
-    unitLabel: "שק (25 ק״ג)",
-    unitWeight: "25 ק״ג",
-    unitsPerPallet: 48,
-    palletDeposit: "משטח סבן תקני (מק״ט 60060)",
-    coveragePerUnitM2: 5.0,
-    coverageNote: "כ-5 מ״ר לשק (בעובי תקני 5 מ״מ)",
-    dryingTime: "48 שעות לפני דריכה",
-    applicationMethod: "מאלג׳ משונן 10-12 מ״מ",
-    substrates: ["בטון", "תשתית חול מיוצב", "מדה מתפלסת"],
-    companions: [
-      { name: "ספייסרים לפוגות (מרווחונים)", reason: "חובה לשמירה על מרווח פוגה תקני בריצוף" },
-      { name: "רובה גמישה", reason: "חובה לאיטום ומילוי המישקים לאחר ייבוש הטיט" },
-    ],
-    displayDuration: 25,
-    preferredWarehouse: "החרש 4",
-    isActive: true,
-  },
-  {
-    sku: "14075",
-    name: "טיח גבס MP75 שק 25 ק״ג קנאוף (Knauf MP75)",
-    category: "טיח וגבס",
-    brand: "קנאוף (Knauf)",
-    price: 42,
-    salePrice: 38,
-    discountTag: "מלאי זמין",
-    marketingPhrase: "טיח גבס חד-שכבתי איכותי להחלקה מושלמת של קירות פנים",
-    image: "/assets/product-adhesive-bag.jpg",
-    unitLabel: "שק (25 ק״ג)",
-    unitWeight: "25 ק״ג",
-    unitsPerPallet: 40,
-    palletDeposit: "משטח סבן תקני (מק״ט 60060)",
-    coveragePerUnitM2: 2.5,
-    coverageNote: "2.5 מ״ר לשק בעובי 10 מ״מ",
-    dryingTime: "7-14 ימים לייבוש מלא בהתאם לאוורור",
-    applicationMethod: "התזה במכונה או מריחה ידנית וסרגול",
-    substrates: ["בלוק שחור", "בלוק איטונג", "בטון יצוק עם בטונקונטקט"],
-    companions: [
-      {
-        name: "פריימר בטונקונטקט (Betonkontakt)",
-        reason: "חובה לוודא קיום פריימר מקשר על גבי בטון יצוק",
-      },
-    ],
-    displayDuration: 25,
-    preferredWarehouse: "החרש 4",
-    isActive: true,
-  },
-  {
-    sku: "112260",
-    name: "לוח גבס ירוק 260 עמידות מוגברת בלחות (עובי 12.5 מ״מ)",
-    category: "מערכות גבס",
-    brand: "אורבונד / קנאוף",
-    price: 48,
-    salePrice: 44,
-    discountTag: "עמיד לחות",
-    marketingPhrase: "לוח גבס מוגן לחות למחיצות, תקרות וחיפויים בחדרים רטובים",
-    image: "/assets/product-adhesive-bag.jpg",
-    unitLabel: "לוח (3.12 מ״ר)",
-    unitWeight: "28 ק״ג",
-    unitsPerPallet: 40,
-    palletDeposit: "משטח גבס תקני",
-    coveragePerUnitM2: 3.12,
-    coverageNote: "שטח לוח = 3.12 מ״ר (1.20 מ׳ × 2.60 מ׳)",
-    applicationMethod: "הברגה ישירה לקונסטרוקציית ניצבים ומסלולים",
-    substrates: ["שלד פח מגולוון 50/70", "שלד עץ"],
-    companions: [
-      {
-        name: "ברגי גבס 25 מ״מ שחורים",
-        sku: "76206",
-        reason: "מומלץ להציע ברגי גבס 25 לחיבור הלוח",
-      },
-      { name: "מסלולים וניצבים תואמים", reason: "קונסטרוקציה תואמת להתקנת הלוחות" },
-    ],
-    displayDuration: 25,
-    preferredWarehouse: "התלמיד 6",
-    isActive: true,
-  },
-  {
-    sku: "111260",
-    name: "לוח גבס לבן סטנדרטי 260 (עובי 12.5 מ״מ)",
-    category: "מערכות גבס",
-    brand: "אורבונד / קנאוף",
-    price: 39,
-    salePrice: 35,
-    discountTag: "מלאי ענק",
-    marketingPhrase: "לוח גבס סטנדרטי למחיצות פנים, קירות ותקרות",
-    image: "/assets/product-adhesive-bag.jpg",
-    unitLabel: "לוח (3.12 מ״ר)",
-    unitWeight: "26 ק״ג",
-    unitsPerPallet: 40,
-    palletDeposit: "משטח גבס תקני",
-    coveragePerUnitM2: 3.12,
-    coverageNote: "שטח לוח = 3.12 מ״ר (1.20 מ׳ × 2.60 מ׳)",
-    applicationMethod: "הברגה ישירה לקונסטרוקציית ניצבים ומסלולים",
-    substrates: ["שלד פח מגולוון 50/70", "שלד עץ"],
-    companions: [
-      {
-        name: "ברגי גבס 25 מ״מ שחורים",
-        sku: "76206",
-        reason: "מומלץ להציע ברגי גבס 25 לחיבור הלוח",
-      },
-      { name: "מסלולים וניצבים תואמים", reason: "קונסטרוקציה תואמת להתקנת הלוחות" },
-    ],
-    displayDuration: 25,
-    preferredWarehouse: "התלמיד 6",
-    isActive: true,
-  },
-];
+async function fetchProductsFromLogistGviz(mediaItems: MediaRepoItem[]): Promise<Product[] | null> {
+  try {
+    const res = await fetch(LOGIST_GVIZ_URL, {
+      headers: { accept: "text/plain" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    const table = parseGvizJson(text);
+    if (!table?.rows?.length) return null;
+
+    const products = table.rows
+      .map((row) => mapLogistRowToProduct(row, mediaItems))
+      .filter((p): p is Product => p !== null);
+
+    return products.length > 0 ? products : null;
+  } catch (err) {
+    console.warn("Could not fetch מילון_לוגיסט from Google Sheets gviz:", err);
+    return null;
+  }
+}
+
+export async function fetchSingleProductBySkuFromSheet(
+  sku: string,
+  mediaItems: MediaRepoItem[],
+): Promise<Product | null> {
+  const cleanSku = String(sku || "").trim();
+  if (!cleanSku) return null;
+
+  // 1. Try Apps Script ?action=product_by_sku&sku={SKU}
+  try {
+    const res = await fetch(
+      `${APPS_SCRIPT_ENDPOINT}?action=product_by_sku&sku=${encodeURIComponent(cleanSku)}`,
+      { redirect: "follow", signal: AbortSignal.timeout(3500) },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        product?: Record<string, unknown>;
+        products?: Array<Record<string, unknown>>;
+      };
+      const raw =
+        data.product ||
+        (Array.isArray(data.products) && data.products.length > 0 ? data.products[0] : null);
+      if (raw && (raw["sku"] || raw["name"])) {
+        const pSku = String(raw["sku"] ?? cleanSku).trim();
+        const pName = String(raw["name"] ?? "").trim();
+        if (pSku && pName) {
+          const slangAndTechRaw = String(raw["slangAndTech"] ?? raw["keywords"] ?? "").trim();
+          const parsed = parseSlangAndTech(slangAndTechRaw);
+          const wh = mapWarehouseLabel(String(raw["warehouse"] ?? ""));
+          const deposit = String(raw["deposit"] ?? "ללא").trim();
+          const rawImage = String(raw["imageUrl"] ?? raw["image"] ?? "").trim();
+          const weightKg = Number(raw["weightKg"]) || undefined;
+          return {
+            sku: pSku,
+            name: pName,
+            category: String(raw["category"] ?? "כללי").trim(),
+            unitLabel: String(raw["unit"] ?? "יחידה").trim(),
+            brand: "ח. סבן",
+            basePrice: 0,
+            price: 0,
+            slangKeywords: String(raw["keywords"] ?? parsed.slangKeywords ?? "").trim(),
+            techSpec: String(raw["techSpec"] ?? parsed.techSpec ?? "").trim(),
+            manufacturerUrl: parsed.manufacturerUrl,
+            tdsUrl: parsed.manufacturerUrl,
+            deposit,
+            palletDeposit: deposit !== "ללא" ? deposit : undefined,
+            requiresPalletDeposit:
+              deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח"),
+            unitWeightKg: weightKg,
+            unitWeight: weightKg ? `${weightKg} ק״ג` : "",
+            preferredWarehouse: wh.label,
+            warehouseLocation: wh.label,
+            branchType: wh.branchType,
+            driver: raw["driver"] ? String(raw["driver"]) : undefined,
+            image: resolveProductImage(
+              pSku,
+              rawImage.startsWith("http") ? rawImage : "",
+              mediaItems,
+            ),
+            marketingPhrase: parsed.slangKeywords || pName,
+            coverageNote: parsed.coverageNote || parsed.techSpec || pName,
+            coveragePerUnitM2: 1,
+            applicationMethod: parsed.applicationMethod || "",
+            standard: parsed.standard,
+            substrates: [],
+            companions: [],
+            displayDuration: 25,
+            isActive: true,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fallback to cached catalog below
+  }
+
+  return null;
+}
 
 /**
- * רשימת מוצרים הנשלפת אך ורק מגיליון 📦 קטלוג_מוצרים (עם מטמון קצר של 45 שניות)
+ * Fetches ALL active products from מילון_לוגיסט and active media from מאגר_מדיה
+ * (Apps Script primary -> GViz JSON fallback -> local catalog fallback)
  */
 export async function getLobbyProductsCached(): Promise<CacheEntry> {
   const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache;
+  if (cache && now - cache.at < CACHE_TTL_MS && cache.products.length > 0) {
+    return cache;
+  }
 
-  const fromSheets = await fetchFromSheets();
-  const products = fromSheets && fromSheets.length > 0 ? fromSheets : FALLBACK_PRODUCTS;
+  const media = await fetchMediaFromGviz();
+
+  let source: CacheEntry["source"] = "apps_script";
+  let products = await fetchProductsFromAppsScript(media);
+
+  if (!products || products.length === 0) {
+    source = "sheets_gviz";
+    products = await fetchProductsFromLogistGviz(media);
+  }
+
+  if (!products || products.length === 0) {
+    source = "fallback";
+    products = PRODUCTS_CATALOG.map((p) => ({
+      ...p,
+      basePrice: 0,
+      price: 0,
+      salePrice: undefined,
+      image: resolveProductImage(p.sku, p.image, media),
+      isActive: true,
+    }));
+  }
 
   cache = {
     at: now,
     products,
-    source: "sheets",
+    media,
+    source,
   };
   return cache;
 }
