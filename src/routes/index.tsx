@@ -208,9 +208,11 @@ export function Index() {
     }
   }, []);
 
-  // Hydrate client data & silently refresh every 60s without resetting active slide index
+  // Silently refresh every 60s without resetting active slide index (fetch immediately only if SSR empty)
   useEffect(() => {
-    void fetchCatalogData(false, Boolean(loaderData?.products?.length));
+    if (!loaderData?.products?.length) {
+      void fetchCatalogData(false, false);
+    }
     const refreshTimer = setInterval(() => {
       void fetchCatalogData(false, true);
     }, 60_000);

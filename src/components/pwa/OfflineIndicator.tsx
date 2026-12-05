@@ -1,18 +1,27 @@
-import { AlertCircle, RefreshCw, WifiOff } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import { RefreshCw, WifiOff } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 
 export const OfflineIndicator: React.FC<{ pendingCount?: number }> = ({ pendingCount = 0 }) => {
   const isOnline = useOnlineStatus();
   const [showReconnected, setShowReconnected] = useState(false);
+  const wasOfflineRef = useRef(false);
 
   useEffect(() => {
-    if (isOnline) {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      setShowReconnected(false);
+      return undefined;
+    }
+
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
       setShowReconnected(true);
       const timer = setTimeout(() => setShowReconnected(false), 3000);
       return () => clearTimeout(timer);
     }
+
     return undefined;
   }, [isOnline]);
 

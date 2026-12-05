@@ -166,21 +166,26 @@ function RootComponent() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    // Initialize OneSignal Push Notifications (App ID: acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3)
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-    window.OneSignalDeferred.push(async function (OneSignal: OneSignalInstance) {
-      try {
-        await OneSignal.init({
-          appId: "acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3",
-          notifyButton: {
-            enable: false,
-          },
-          allowLocalhostAsSecureOrigin: true,
-        });
-      } catch {
-        // Ignore OneSignal domain/origin mismatch in non-whitelisted environments
-      }
-    });
+    // Initialize OneSignal Push Notifications only on configured hosts (App ID: acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3)
+    const host = window.location.hostname;
+    const isOneSignalAllowedHost =
+      host === "catalog-seven-rho.vercel.app" || host === "localhost" || host === "127.0.0.1";
+    if (isOneSignalAllowedHost) {
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      window.OneSignalDeferred.push(async function (OneSignal: OneSignalInstance) {
+        try {
+          await OneSignal.init({
+            appId: "acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3",
+            notifyButton: {
+              enable: false,
+            },
+            allowLocalhostAsSecureOrigin: true,
+          });
+        } catch {
+          // Ignore OneSignal domain/origin mismatch
+        }
+      });
+    }
 
     // Register PWA Service Worker immediately if loaded, or on window load
     if ("serviceWorker" in navigator) {
