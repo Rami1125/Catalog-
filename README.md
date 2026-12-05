@@ -173,7 +173,7 @@ screen_id: זיהוי המסך הספציפי שממנו נסרק (למשל: ד�
 Role & Mission:
 You are the Senior Full-Stack Architect & Security Engineer for "H. Saban Building Materials (1994) Ltd." (ח. סבן חומרי בניין בע"מ).
 Implement a dedicated, highly secure, standalone Micro-Frontend Product Landing Page for our Vercel deployment:
-Base URL: https://tv-noa-three.vercel.app
+Base URL: https://catalog-seven-rho.vercel.app
 
 Objective & Architectural Isolation (Zero-Leak Security):
 
@@ -187,7 +187,7 @@ QR Code Resolution & URL Canonicalization:
 
 Fix the QR 404 / 'Product Not Found' bug permanently:
 
-Canonical URL pattern: https://tv-noa-three.vercel.app/product/[sku]?source=lobby_qr&warehouse=auto
+Canonical URL pattern: https://catalog-seven-rho.vercel.app/product/[sku]?source=lobby_qr&warehouse=auto
 
 Sanitize incoming SKU parameters: trim whitespace, decode URI components, and handle both string and numeric matching ('19255' vs 19255).
 

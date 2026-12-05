@@ -100,7 +100,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           "מפרטים טכניים, צלצול מיקומי לדלפק, מחשבון כמויות, שמירת זיכרון במכשיר ובגליון ושידור הזמנות מהיר",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://tv-noa-three.vercel.app/" },
+      { property: "og:url", content: "https://catalog-seven-rho.vercel.app/" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:site", content: "@saban1994" },
     ],
@@ -117,7 +117,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
       { rel: "icon", href: "/icon.svg", type: "image/svg+xml" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
-      { rel: "canonical", href: "https://tv-noa-three.vercel.app/" },
+      { rel: "canonical", href: "https://catalog-seven-rho.vercel.app/" },
     ],
     scripts: [
       {
@@ -164,10 +164,12 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+
     // Initialize OneSignal Push Notifications (App ID: acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3)
-    if (typeof window !== "undefined") {
-      window.OneSignalDeferred = window.OneSignalDeferred || [];
-      window.OneSignalDeferred.push(async function (OneSignal: OneSignalInstance) {
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+    window.OneSignalDeferred.push(async function (OneSignal: OneSignalInstance) {
+      try {
         await OneSignal.init({
           appId: "acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3",
           notifyButton: {
@@ -175,12 +177,14 @@ function RootComponent() {
           },
           allowLocalhostAsSecureOrigin: true,
         });
-      });
-    }
+      } catch {
+        // Ignore OneSignal domain/origin mismatch in non-whitelisted environments
+      }
+    });
 
-    // Register PWA Service Worker in production/client
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
+    // Register PWA Service Worker immediately if loaded, or on window load
+    if ("serviceWorker" in navigator) {
+      const registerSw = () => {
         navigator.serviceWorker
           .register("/sw.js")
           .then((reg) => {
@@ -189,8 +193,16 @@ function RootComponent() {
           .catch((err) => {
             console.warn("[PWA] Service Worker registration failed:", err);
           });
-      });
+      };
+
+      if (document.readyState === "complete") {
+        registerSw();
+      } else {
+        window.addEventListener("load", registerSw, { once: true });
+        return () => window.removeEventListener("load", registerSw);
+      }
     }
+    return undefined;
   }, []);
 
   return (

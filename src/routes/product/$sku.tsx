@@ -181,19 +181,24 @@ function ProductSignagePage() {
   const handleShare = async () => {
     if (!product) return;
     const shareText = `${product.name} (מק״ט ${product.sku}) — ח. סבן חומרי בניין`;
+    const shareUrl = `https://catalog-seven-rho.vercel.app/product/${encodeURIComponent(product.sku)}?source=lobby_qr&warehouse=auto`;
     if (navigator.share) {
       try {
         await navigator.share({
           title: shareText,
           text: shareText,
-          url: window.location.href,
+          url: shareUrl,
         });
       } catch {
         // cancelled
       }
     } else {
-      await navigator.clipboard.writeText(window.location.href);
-      toast.info("קישור המוצר הועתק ללוח");
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        toast.info("קישור המוצר הועתק ללוח");
+      } catch {
+        toast.info("העתק את כתובת העמוד משורת הכתובת");
+      }
     }
   };
 

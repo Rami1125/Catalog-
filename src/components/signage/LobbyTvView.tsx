@@ -80,7 +80,7 @@ interface LobbyTvViewProps {
   onManualTriggerCommercial: () => void;
 }
 
-const CANONICAL_ORIGIN = "https://tv-noa-three.vercel.app";
+const CANONICAL_ORIGIN = "https://catalog-seven-rho.vercel.app";
 
 const NUMBER_UNIT_REGEX =
   /(\d+(?:[.,]\d+)?\s*(?:מ״ר|מ"ר|ק״ג|ק"ג|ס״מ|ס"מ|מ״מ|מ"מ|ליטר|דקות|שעות|ללוח|לוחות|לוח|שקים|שק|יח׳|%))/g;
@@ -388,12 +388,10 @@ export function LobbyTvView({
 
   const qrUrl = useMemo(() => {
     if (!currentProduct) return CANONICAL_ORIGIN;
-    const origin =
-      isClient && typeof window !== "undefined" ? window.location.origin : CANONICAL_ORIGIN;
-    return `${origin}/product/${encodeURIComponent(
+    return `${CANONICAL_ORIGIN}/product/${encodeURIComponent(
       currentProduct.sku,
     )}?source=lobby_qr&warehouse=auto&screen_id=${encodeURIComponent(selectedScreen)}`;
-  }, [isClient, currentProduct, selectedScreen]);
+  }, [currentProduct, selectedScreen]);
 
   // Windowed thumbnail slice (max 10 items) so large catalogs stay fast in DOM
   const windowedThumbs = useMemo(() => {

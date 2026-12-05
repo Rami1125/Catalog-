@@ -39,7 +39,7 @@ const OFFICIAL_IMAGES: Record<string, { name: string; url: string }> = {
   },
   "15090": {
     name: "רוקבונד שפכטל אמריקאי 28 ק״ג",
-    url: "https://tv-noa-three.vercel.app/assets/product-waterproof-pail.jpg",
+    url: "https://catalog-seven-rho.vercel.app/assets/product-waterproof-pail.jpg",
   },
   "112260": {
     name: "לוח גבס ירוק 260 טמבור/אורבונד",
@@ -51,11 +51,11 @@ const OFFICIAL_IMAGES: Record<string, { name: string; url: string }> = {
   },
   "11501": {
     name: "חול ים / טיט שק גדול",
-    url: "https://tv-noa-three.vercel.app/assets/product-adhesive-bag.jpg",
+    url: "https://catalog-seven-rho.vercel.app/assets/product-adhesive-bag.jpg",
   },
   "11511": {
     name: "סומסום לריצוף שק גדול",
-    url: "https://tv-noa-three.vercel.app/assets/product-adhesive-bag.jpg",
+    url: "https://catalog-seven-rho.vercel.app/assets/product-adhesive-bag.jpg",
   },
 };
 

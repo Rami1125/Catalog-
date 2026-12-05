@@ -34,6 +34,8 @@ import type { MediaRepoItem } from "@/lib/media-repo";
 import { addItemToQrCart } from "@/lib/qr-cart";
 import { isValidKioskProduct, normalizeSku, type Product } from "@/lib/sku";
 import {
+  DEFAULT_LOBBY_VIDEOS,
+  DEFAULT_VIDEO_SETTINGS,
   getStoredVideoSettings,
   getStoredVideos,
   preloadVideo,
@@ -155,8 +157,8 @@ export function Index() {
   const [isCommercialActive, setIsCommercialActive] = useState<boolean>(false);
   const [activeCommercialVideo, setActiveCommercialVideo] = useState<LobbyVideoItem | null>(null);
   const [commercialIndex, setCommercialIndex] = useState<number>(0);
-  const [videoSettings, setVideoSettings] = useState<VideoLibrarySettings>(getStoredVideoSettings);
-  const [videos, setVideos] = useState<LobbyVideoItem[]>(getStoredVideos);
+  const [videoSettings, setVideoSettings] = useState<VideoLibrarySettings>(DEFAULT_VIDEO_SETTINGS);
+  const [videos, setVideos] = useState<LobbyVideoItem[]>(DEFAULT_LOBBY_VIDEOS);
   const [videoLibraryOpen, setVideoLibraryOpen] = useState<boolean>(false);
 
   // Client Hydration & Counter Count
@@ -165,6 +167,8 @@ export function Index() {
 
   useEffect(() => {
     setIsClient(true);
+    setVideoSettings(getStoredVideoSettings());
+    setVideos(getStoredVideos());
   }, []);
 
   useEffect(() => {
