@@ -10,6 +10,25 @@ export default defineConfig({
     server: {
       allowedHosts: true,
     },
+    plugins: [
+      {
+        name: "ensure-production-build-jsx",
+        apply: "build",
+        config(_config, { mode }) {
+          if (mode !== "development") {
+            process.env["NODE_ENV"] = "production";
+            return {
+              oxc: {
+                jsx: {
+                  development: false,
+                },
+              },
+            };
+          }
+          return undefined;
+        },
+      },
+    ],
   },
   nitro: {
     preset: "vercel",
