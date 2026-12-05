@@ -130,7 +130,7 @@ export function MediaHeroCarousel({
 
           {/* Bilingual Quick Filter Chips & Intro */}
           <div className="lg:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4">
-            <div className="space-y-2">
+            <div className="space-y-2 w-[246px] h-[148px] pt-[8px] -mr-[3px] -ml-[12px] -mt-[3px] -mb-[20px] pr-[9px] pl-[72px]">
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <span>קטלוג חומרי בניין מקצועי</span>
                 <span aria-hidden="true">·</span>
