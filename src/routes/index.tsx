@@ -4,15 +4,14 @@ import {
   ExternalLink,
   Layers,
   MapPin,
+  Monitor,
   Package,
   Plus,
   QrCode,
   RefreshCw,
   Search,
   Settings,
-  Smartphone,
   Store,
-  Trash2,
   Tv,
   X,
 } from "lucide-react";
@@ -23,22 +22,17 @@ import { QuickMediaAdminModal } from "@/components/admin/QuickMediaAdminModal";
 import { QrOrderDrawer } from "@/components/cart/QrOrderDrawer";
 import { MediaHeroCarousel } from "@/components/catalog/MediaHeroCarousel";
 import { ClientAppView } from "@/components/client/ClientAppView";
+import { CustomerCounterScreen } from "@/components/counter/CustomerCounterScreen";
+import { RepPosScreen } from "@/components/counter/RepPosScreen";
 import { NoaChat } from "@/components/noa/NoaChat";
-import { PaintTintOrderCard } from "@/components/paint";
 import { PWAInstallButton } from "@/components/pwa/PWAInstallButton";
 import { FullScreenVideoPlayer } from "@/components/signage/FullScreenVideoPlayer";
 import { LobbyTvView } from "@/components/signage/LobbyTvView";
 import { VideoLibraryDrawer } from "@/components/signage/VideoLibraryDrawer";
-import { Button } from "@/components/ui/button";
-import {
-  clearDispatchQueue,
-  DispatchOrder,
-  readDispatchQueue,
-  whatsappLink,
-} from "@/lib/counter-dispatch";
+import { getLobbyProducts } from "@/lib/lobby.functions";
 import type { MediaRepoItem } from "@/lib/media-repo";
-import { normalizeSku, type Product } from "@/lib/products";
 import { addItemToQrCart } from "@/lib/qr-cart";
+import { isValidKioskProduct, normalizeSku, type Product } from "@/lib/sku";
 import {
   getStoredVideoSettings,
   getStoredVideos,
@@ -52,37 +46,39 @@ type SearchParams = {
   mode?: string;
   screen?: string;
   sku?: string;
+  kiosk?: string;
 };
 
 export const Route = createFileRoute("/")({
   validateSearch: (search: Record<string, unknown>): SearchParams => ({
-    mode: typeof search.mode === "string" ? search.mode : undefined,
-    screen: typeof search.screen === "string" ? search.screen : undefined,
-    sku: typeof search.sku === "string" ? search.sku : undefined,
+    ...(typeof search["mode"] === "string" ? { mode: search["mode"] } : {}),
+    ...(typeof search["screen"] === "string" ? { screen: search["screen"] } : {}),
+    ...(typeof search["sku"] === "string" ? { sku: search["sku"] } : {}),
+    ...(typeof search["kiosk"] === "string" ? { kiosk: search["kiosk"] } : {}),
   }),
   loader: async () => {
     try {
-      const { getLobbyProductsCached } = await import("@/lib/lobby.server");
-      const res = await getLobbyProductsCached();
+      const res = await getLobbyProducts();
       return {
         products: res.products,
         media: res.media,
         source: res.source,
+        whatsappNumber: res.whatsappNumber,
       };
     } catch {
       return {
         products: [] as Product[],
         media: [] as MediaRepoItem[],
         source: "fallback" as const,
+        whatsappNumber: "972508860896",
       };
     }
   },
   component: Index,
 });
 
-type ScreenMode = "catalog" | "tv" | "widescreen" | "pos" | "client";
+type ScreenMode = "catalog" | "tv" | "widescreen" | "pos" | "counter-display" | "client";
 
-// Arabic -> Hebrew slang search expansion map
 const ARABIC_TO_HEBREW_TRIGGERS: Array<[RegExp, string]> = [
   [/اسمنت|إسمنت/g, "מלט"],
   [/رمل/g, "חול"],
@@ -112,6 +108,7 @@ export function Index() {
   const search = Route.useSearch();
   const loaderData = Route.useLoaderData();
   const directSku = normalizeSku(search.sku);
+  const isKiosk = search.kiosk === "1";
 
   const initialMode: ScreenMode =
     search.mode === "widescreen"
@@ -120,14 +117,21 @@ export function Index() {
         ? "tv"
         : search.mode === "pos"
           ? "pos"
-          : search.mode === "client"
-            ? "client"
-            : "catalog";
+          : search.mode === "counter-display"
+            ? "counter-display"
+            : search.mode === "client"
+              ? "client"
+              : isKiosk
+                ? "widescreen"
+                : "catalog";
 
   const [viewMode, setViewMode] = useState<ScreenMode>(initialMode);
   const [products, setProducts] = useState<Product[]>(loaderData?.products || []);
   const [mediaItems, setMediaItems] = useState<MediaRepoItem[]>(loaderData?.media || []);
   const [dataSource, setDataSource] = useState<string>(loaderData?.source || "sheets_gviz");
+  const [whatsappNumber, setWhatsappNumber] = useState<string>(
+    loaderData?.whatsappNumber || "972508860896",
+  );
   const [isLoading, setIsLoading] = useState<boolean>(!loaderData?.products?.length);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
@@ -155,9 +159,9 @@ export function Index() {
   const [videos, setVideos] = useState<LobbyVideoItem[]>(getStoredVideos);
   const [videoLibraryOpen, setVideoLibraryOpen] = useState<boolean>(false);
 
-  // POS Queue & Client Hydration
-  const [dispatchQueue, setDispatchQueue] = useState<DispatchOrder[]>([]);
+  // Client Hydration & Counter Count
   const [isClient, setIsClient] = useState<boolean>(false);
+  const [customerCounterCount, setCustomerCounterCount] = useState<number>(0);
 
   useEffect(() => {
     setIsClient(true);
@@ -167,13 +171,15 @@ export function Index() {
     if (search.mode === "widescreen") setViewMode("widescreen");
     else if (search.mode === "tv") setViewMode("tv");
     else if (search.mode === "pos") setViewMode("pos");
+    else if (search.mode === "counter-display") setViewMode("counter-display");
     else if (search.mode === "client") setViewMode("client");
     else if (search.mode === "catalog") setViewMode("catalog");
-  }, [search.mode]);
+    else if (isKiosk) setViewMode("widescreen");
+  }, [search.mode, isKiosk]);
 
-  const fetchCatalogData = useCallback(async (forceRefresh = false) => {
+  const fetchCatalogData = useCallback(async (forceRefresh = false, silent = false) => {
     try {
-      if (forceRefresh) setIsRefreshing(true);
+      if (forceRefresh && !silent) setIsRefreshing(true);
       const mod = await import("@/lib/lobby.functions");
       const res = forceRefresh ? await mod.refreshLobbyCatalog() : await mod.getLobbyProducts();
       if (res?.products?.length) {
@@ -183,50 +189,134 @@ export function Index() {
       if (res?.media) {
         setMediaItems(res.media);
       }
+      if (res?.whatsappNumber) {
+        setWhatsappNumber(res.whatsappNumber);
+      }
     } catch (err) {
-      console.error("Failed to load מילון_לוגיסט:", err);
+      if (!silent) {
+        console.error("Failed to load מילון_לוגיסט:", err);
+      }
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!silent) {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     }
   }, []);
 
-  // Always hydrate fresh data on client mount
+  // Hydrate client data & silently refresh every 60s without resetting active slide index
   useEffect(() => {
-    fetchCatalogData(false);
-  }, [fetchCatalogData]);
+    void fetchCatalogData(false, Boolean(loaderData?.products?.length));
+    const refreshTimer = setInterval(() => {
+      void fetchCatalogData(false, true);
+    }, 60_000);
+    return () => clearInterval(refreshTimer);
+  }, [fetchCatalogData, loaderData?.products?.length]);
 
-  // Preload commercial videos
+  // Keep active counter queue count synced for header badge
   useEffect(() => {
+    let cancelled = false;
+    const pollCount = async () => {
+      try {
+        const res = await fetch("/api/counter-queue?view=customer");
+        if (!res.ok) return;
+        const data = (await res.json()) as { orders?: unknown[] };
+        if (!cancelled && Array.isArray(data.orders)) {
+          setCustomerCounterCount(data.orders.length);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    void pollCount();
+    const timer = setInterval(() => void pollCount(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  // Screen Wake Lock when running Signage / Kiosk
+  useEffect(() => {
+    if (!isClient || (!isKiosk && viewMode !== "widescreen" && viewMode !== "tv")) return;
+    let wakeLock: { release?: () => Promise<void> } | null = null;
+
+    const acquire = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<{ release?: () => Promise<void> }> };
+        };
+        if (nav.wakeLock?.request) {
+          wakeLock = await nav.wakeLock.request("screen");
+        }
+      } catch {
+        // Browser permission or visibility policy prevented wake lock
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void acquire();
+      }
+    };
+
+    void acquire();
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      void wakeLock?.release?.().catch(() => {});
+    };
+  }, [isClient, isKiosk, viewMode]);
+
+  // Curated Signage/Kiosk product list passing quality gate (zero broken/incomplete slides)
+  const signageProducts = useMemo(() => {
+    const valid = products.filter(isValidKioskProduct);
+    if (isKiosk) {
+      const withRealMedia = valid.filter((p) => p.hasRealImage);
+      if (withRealMedia.length >= 3) return withRealMedia;
+    }
+    return valid.length > 0 ? valid : products;
+  }, [products, isKiosk]);
+
+  // Keep currentIndex clamped safely when silent background refresh updates array length
+  useEffect(() => {
+    if (signageProducts.length > 0 && currentIndex >= signageProducts.length) {
+      setCurrentIndex(0);
+    }
+  }, [signageProducts.length, currentIndex]);
+
+  const currentProduct: Product | undefined = useMemo(() => {
+    if (!signageProducts.length) return products[0];
+    return signageProducts[currentIndex] ?? signageProducts[0];
+  }, [signageProducts, products, currentIndex]);
+
+  const slideDurationSec = currentProduct?.displayDuration || 25;
+
+  // Preload next slide product image + next commercial video before transitions
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (signageProducts.length > 1) {
+      const nextProd = signageProducts[(currentIndex + 1) % signageProducts.length];
+      if (nextProd?.image) {
+        const img = new window.Image();
+        img.referrerPolicy = "no-referrer";
+        img.src = nextProd.image;
+      }
+    }
     const enabledVideos = videos.filter((v) => v.enabled);
     if (enabledVideos.length > 0) {
       const nextVid = enabledVideos[commercialIndex % enabledVideos.length];
       if (nextVid?.videoSrc) preloadVideo(nextVid.videoSrc);
     }
-  }, [videos, commercialIndex]);
+  }, [signageProducts, currentIndex, videos, commercialIndex]);
 
-  // Sync POS queue
-  useEffect(() => {
-    const updateQueue = () => setDispatchQueue(readDispatchQueue());
-    updateQueue();
-    const interval = setInterval(updateQueue, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const currentProduct: Product | undefined = useMemo(() => {
-    if (!products.length) return undefined;
-    return products[currentIndex] ?? products[0];
-  }, [products, currentIndex]);
-
-  const slideDurationSec = currentProduct?.displayDuration || 25;
-
-  // TV Rotation Timer
+  // TV / Kiosk Rotation Timer
   useEffect(() => {
     if (
       isPaused ||
       isCommercialActive ||
       (viewMode !== "tv" && viewMode !== "widescreen") ||
-      !products.length
+      !signageProducts.length
     ) {
       return;
     }
@@ -252,7 +342,7 @@ export function Index() {
             }
             return nextCount;
           });
-          setCurrentIndex((idx) => (idx + 1) % products.length);
+          setCurrentIndex((idx) => (idx + 1) % signageProducts.length);
           return 0;
         }
         return prev + stepIncrement;
@@ -264,7 +354,7 @@ export function Index() {
     isPaused,
     isCommercialActive,
     slideDurationSec,
-    products.length,
+    signageProducts.length,
     viewMode,
     videoSettings.enableVideoInterludes,
     videoSettings.videoIntervalSlides,
@@ -321,7 +411,6 @@ export function Index() {
     });
   }, [products, searchQuery, selectedCategory, warehouseFilter]);
 
-  // Reset visible count on filter change
   useEffect(() => {
     setVisibleCount(PAGE_BATCH_SIZE);
   }, [searchQuery, selectedCategory, warehouseFilter]);
@@ -337,10 +426,10 @@ export function Index() {
         sku: p.sku,
         name: p.name,
         unitLabel: p.unitLabel || "יח׳",
-        warehouse: p.preferredWarehouse || undefined,
-        deposit: p.deposit || undefined,
-        weightKg: p.unitWeightKg,
-        image: p.image,
+        ...(p.preferredWarehouse ? { warehouse: p.preferredWarehouse } : {}),
+        ...(p.deposit ? { deposit: p.deposit } : {}),
+        ...(typeof p.unitWeightKg === "number" ? { weightKg: p.unitWeightKg } : {}),
+        ...(p.image ? { image: p.image } : {}),
       },
       1,
     );
@@ -356,7 +445,7 @@ export function Index() {
     return <Navigate to="/product/$sku" params={{ sku: directSku }} replace />;
   }
 
-  // Widescreen Fullscreen Signage
+  // Widescreen Fullscreen Signage / 1920x1080 Kiosk
   if (viewMode === "widescreen") {
     return (
       <>
@@ -368,28 +457,31 @@ export function Index() {
             onClose={handleCommercialFinished}
           />
         )}
-        <VideoLibraryDrawer
-          isOpen={videoLibraryOpen}
-          onClose={() => setVideoLibraryOpen(false)}
-          videos={videos}
-          settings={videoSettings}
-          onUpdateVideos={(v) => {
-            setVideos(v);
-            saveStoredVideos(v);
-          }}
-          onUpdateSettings={(s) => {
-            setVideoSettings(s);
-            saveStoredVideoSettings(s);
-          }}
-          onPlayVideoNow={(vid) => {
-            setActiveCommercialVideo(vid);
-            setIsCommercialActive(true);
-            setIsPaused(true);
-          }}
-        />
+        {!isKiosk && (
+          <VideoLibraryDrawer
+            isOpen={videoLibraryOpen}
+            onClose={() => setVideoLibraryOpen(false)}
+            videos={videos}
+            settings={videoSettings}
+            onUpdateVideos={(v) => {
+              setVideos(v);
+              saveStoredVideos(v);
+            }}
+            onUpdateSettings={(s) => {
+              setVideoSettings(s);
+              saveStoredVideoSettings(s);
+            }}
+            onPlayVideoNow={(vid) => {
+              setActiveCommercialVideo(vid);
+              setIsCommercialActive(true);
+              setIsPaused(true);
+            }}
+          />
+        )}
         <LobbyTvView
           mode="widescreen"
-          products={products}
+          isKiosk={isKiosk}
+          products={signageProducts}
           currentIndex={currentIndex}
           isLoading={isLoading}
           isPaused={isPaused}
@@ -398,13 +490,16 @@ export function Index() {
           isClient={isClient}
           consecutiveProductCount={consecutiveProductCount}
           videoSettings={videoSettings}
+          whatsappNumber={whatsappNumber}
           onTogglePause={() => setIsPaused((p) => !p)}
           onPrev={() => {
-            setCurrentIndex((i) => (i - 1 + products.length) % Math.max(1, products.length));
+            setCurrentIndex(
+              (i) => (i - 1 + signageProducts.length) % Math.max(1, signageProducts.length),
+            );
             setProgress(0);
           }}
           onNext={() => {
-            setCurrentIndex((i) => (i + 1) % Math.max(1, products.length));
+            setCurrentIndex((i) => (i + 1) % Math.max(1, signageProducts.length));
             setProgress(0);
           }}
           onSelectProduct={(idx) => {
@@ -421,6 +516,7 @@ export function Index() {
   }
 
   const firstSampleSku = currentProduct?.sku || products[0]?.sku || "10001";
+  const hidePwaInstallPrompt = viewMode === "tv" || viewMode === "counter-display" || isKiosk;
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col pb-24">
@@ -453,7 +549,7 @@ export function Index() {
         }}
       />
 
-      {/* Top Navigation Bar (Clean Slate-900 Header with Saban Amber Badge) */}
+      {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#0f172a] text-white border-b border-slate-800 px-4 py-3">
         <div className="mx-auto max-w-7xl flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -465,14 +561,13 @@ export function Index() {
             </span>
           </div>
 
-          {/* Mode Toggle Tabs */}
           <nav className="flex items-center gap-1.5 overflow-x-auto py-0.5">
             <button
               type="button"
               onClick={() => setViewMode("catalog")}
               className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 viewMode === "catalog"
-                  ? "bg-[#059669] text-white"
+                  ? "bg-[#047857] text-white"
                   : "bg-slate-800/80 text-slate-300 hover:text-white"
               }`}
             >
@@ -504,6 +599,19 @@ export function Index() {
 
             <button
               type="button"
+              onClick={() => setViewMode("counter-display")}
+              className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                viewMode === "counter-display"
+                  ? "bg-[#047857] text-white"
+                  : "bg-slate-800/80 text-slate-300 hover:text-white"
+              }`}
+            >
+              <Monitor className="size-3.5" />
+              <span>תצוגת לקוח בדלפק ({customerCounterCount})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setViewMode("pos")}
               className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 viewMode === "pos"
@@ -512,15 +620,14 @@ export function Index() {
               }`}
             >
               <Store className="size-3.5" />
-              <span>דלפק ({dispatchQueue.length})</span>
+              <span>עמדת נציג (POS)</span>
             </button>
           </nav>
 
-          {/* Actions: Refresh, Admin Gear, PWA */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => fetchCatalogData(true)}
+              onClick={() => void fetchCatalogData(true)}
               disabled={isRefreshing}
               className="size-10 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               title="רענן קטלוג ממילון_לוגיסט"
@@ -541,7 +648,7 @@ export function Index() {
               <Settings className="size-4" />
             </button>
 
-            <PWAInstallButton />
+            <PWAInstallButton hidePrompt={hidePwaInstallPrompt} />
           </div>
         </div>
 
@@ -558,7 +665,6 @@ export function Index() {
       {/* MODE 1: FAST CONTRACTOR & CUSTOMER PRODUCT CATALOG */}
       {viewMode === "catalog" && (
         <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-5 space-y-6">
-          {/* Dynamic Top Hero & Branch Banners from מאגר_מדיה */}
           <MediaHeroCarousel
             mediaItems={mediaItems}
             activeWarehouseFilter={warehouseFilter}
@@ -566,10 +672,8 @@ export function Index() {
             onQuickSearchTerm={(term) => setSearchQuery(term)}
           />
 
-          {/* Search & Filter Toolbar */}
           <section className="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-              {/* Smart Slang + Arabic Search Input */}
               <div className="relative flex-1">
                 <Search className="size-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -577,7 +681,7 @@ export function Index() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="חיפוש חכם לפי שם, מק״ט, כינוי בשטח או ערבית (למשל: סיקה, מלט, اسمنت, رمل, جبس)..."
-                  className="w-full h-12 pr-10 pl-10 rounded-2xl border border-slate-200 bg-[#f8fafc] text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                  className="w-full h-12 pr-10 pl-10 rounded-2xl border border-slate-200 bg-[#f8fafc] text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
                 />
                 {searchQuery && (
                   <button
@@ -591,7 +695,6 @@ export function Index() {
                 )}
               </div>
 
-              {/* Warehouse Segmented Filter */}
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl shrink-0">
                 {(
                   [
@@ -616,7 +719,6 @@ export function Index() {
               </div>
             </div>
 
-            {/* Horizontal Category Filter Bar */}
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               <button
                 type="button"
@@ -645,7 +747,6 @@ export function Index() {
               ))}
             </div>
 
-            {/* Results summary line (unboxed metadata) */}
             <div className="flex items-center justify-between text-xs text-slate-500 pt-1 border-t border-slate-100">
               <span className="tabular-nums">
                 מציג{" "}
@@ -669,7 +770,7 @@ export function Index() {
                     setSelectedCategory("הכל");
                     setWarehouseFilter("all");
                   }}
-                  className="text-xs font-bold text-[#059669] hover:underline cursor-pointer"
+                  className="text-xs font-bold text-[#047857] hover:underline cursor-pointer"
                 >
                   אפס סינון
                 </button>
@@ -677,7 +778,6 @@ export function Index() {
             </div>
           </section>
 
-          {/* Loading Skeleton */}
           {isLoading && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {Array.from({ length: 6 }).map((_, idx) => (
@@ -693,7 +793,6 @@ export function Index() {
             </div>
           )}
 
-          {/* Empty Search State */}
           {!isLoading && filteredProducts.length === 0 && (
             <div className="rounded-3xl bg-white border border-slate-200 p-10 text-center space-y-3">
               <Package className="size-12 text-slate-300 mx-auto" />
@@ -715,7 +814,6 @@ export function Index() {
             </div>
           )}
 
-          {/* Product Grid */}
           {!isLoading && visibleProducts.length > 0 && (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -732,7 +830,6 @@ export function Index() {
                       key={product.sku}
                       className="rounded-3xl bg-white border border-slate-200 overflow-hidden flex flex-col justify-between hover:border-slate-300 transition-colors"
                     >
-                      {/* Clickable Image -> QR Shelf Signage Page */}
                       <div>
                         <Link
                           to="/product/$sku"
@@ -761,7 +858,6 @@ export function Index() {
                         </Link>
 
                         <div className="p-4 space-y-2">
-                          {/* Unboxed Metadata Line */}
                           <div className="flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
                             <span className="font-mono font-semibold text-slate-700 tabular-nums">
                               מק״ט {product.sku}
@@ -773,7 +869,7 @@ export function Index() {
                           <Link
                             to="/product/$sku"
                             params={{ sku: product.sku }}
-                            className="block text-base font-bold text-[#0f172a] hover:text-[#059669] transition-colors leading-snug line-clamp-2"
+                            className="block text-base font-bold text-[#0f172a] hover:text-[#047857] transition-colors leading-snug line-clamp-2"
                           >
                             {product.name}
                           </Link>
@@ -790,7 +886,7 @@ export function Index() {
                               {product.unitWeightKg ? ` · ${product.unitWeightKg} ק״ג` : ""}
                             </span>
                             <span className="flex items-center gap-1 text-[11px] text-slate-500 truncate">
-                              <MapPin className="size-3 shrink-0 text-amber-500" />
+                              <MapPin className="size-3 shrink-0 text-[#f59e0b]" />
                               <span>
                                 {product.branchType === "hatalmid" ? "התלמיד 6" : "החרש 10"}
                               </span>
@@ -798,7 +894,7 @@ export function Index() {
                           </div>
 
                           {hasDeposit && (
-                            <p className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                            <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1">
                               <Layers className="size-3 inline ml-1" />
                               {product.deposit}
                             </p>
@@ -806,12 +902,11 @@ export function Index() {
                         </div>
                       </div>
 
-                      {/* Card Footer Actions (Price-Free) */}
                       <div className="p-4 pt-0 flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => handleAddProduct(product)}
-                          className="flex-1 min-h-[44px] rounded-xl bg-[#059669] hover:bg-emerald-700 text-white text-xs font-bold px-3 py-2 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          className="flex-1 min-h-[44px] rounded-xl bg-[#047857] hover:bg-emerald-800 text-white text-xs font-bold px-3 py-2 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                         >
                           {hasAdded ? (
                             <>
@@ -842,7 +937,6 @@ export function Index() {
                 })}
               </div>
 
-              {/* Load More Button for remaining products out of 2,180 */}
               {visibleProducts.length < filteredProducts.length && (
                 <div className="flex flex-col items-center gap-2 pt-2">
                   <button
@@ -863,11 +957,12 @@ export function Index() {
         </main>
       )}
 
-      {/* MODE 2: LOBBY TV SIGNAGE (All 2,180+ products) */}
+      {/* MODE 2: LOBBY TV SIGNAGE */}
       {viewMode === "tv" && (
         <LobbyTvView
           mode="tv"
-          products={products}
+          isKiosk={isKiosk}
+          products={signageProducts}
           currentIndex={currentIndex}
           isLoading={isLoading}
           isPaused={isPaused}
@@ -876,13 +971,16 @@ export function Index() {
           isClient={isClient}
           consecutiveProductCount={consecutiveProductCount}
           videoSettings={videoSettings}
+          whatsappNumber={whatsappNumber}
           onTogglePause={() => setIsPaused((p) => !p)}
           onPrev={() => {
-            setCurrentIndex((i) => (i - 1 + products.length) % Math.max(1, products.length));
+            setCurrentIndex(
+              (i) => (i - 1 + signageProducts.length) % Math.max(1, signageProducts.length),
+            );
             setProgress(0);
           }}
           onNext={() => {
-            setCurrentIndex((i) => (i + 1) % Math.max(1, products.length));
+            setCurrentIndex((i) => (i + 1) % Math.max(1, signageProducts.length));
             setProgress(0);
           }}
           onSelectProduct={(idx) => {
@@ -896,78 +994,13 @@ export function Index() {
         />
       )}
 
-      {/* MODE 3: COUNTER POS */}
-      {viewMode === "pos" && (
-        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold text-[#0f172a] flex items-center gap-2">
-                <Store className="size-6 text-[#f59e0b]" />
-                <span>עמדת דלפק מכירות — תור הזמנות</span>
-              </h2>
-              <p className="text-sm text-slate-500 mt-0.5">
-                הזמנות שהתקבלו מסריקות QR והכנה לליקוט
-              </p>
-            </div>
+      {/* MODE 3: PUBLIC CUSTOMER COUNTER DISPLAY (NO PII, NO PRICES, NO STOCK, 3-STEP BAR) */}
+      {viewMode === "counter-display" && <CustomerCounterScreen />}
 
-            <Button
-              variant="outline"
-              onClick={() => {
-                clearDispatchQueue();
-                setDispatchQueue([]);
-                toast.info("תור ההזמנות אופס בהצלחה");
-              }}
-              disabled={dispatchQueue.length === 0}
-              className="rounded-xl text-xs flex items-center gap-1.5 h-10"
-            >
-              <Trash2 className="size-3.5" />
-              <span>נקה תור הזמנות</span>
-            </Button>
-          </div>
+      {/* MODE 4: PIN-GATED REPRESENTATIVE COUNTER POS */}
+      {viewMode === "pos" && <RepPosScreen whatsappNumber={whatsappNumber} />}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {dispatchQueue.map((order) =>
-              order.tintDetails ? (
-                <div key={order.id} className="col-span-1 md:col-span-2 lg:col-span-2">
-                  <PaintTintOrderCard order={order.tintDetails} />
-                </div>
-              ) : (
-                <div
-                  key={order.id}
-                  className="rounded-3xl border border-slate-200 bg-white p-5 space-y-3"
-                >
-                  <div>
-                    <span className="text-xs font-mono text-slate-500">{order.id}</span>
-                    <h4 className="font-bold text-base text-[#0f172a]">{order.productName}</h4>
-                    <span className="text-xs font-mono text-[#059669]">מק״ט: {order.sku}</span>
-                  </div>
-                  <div className="rounded-2xl bg-[#f8fafc] p-3 text-sm space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">כמות:</span>
-                      <span className="font-bold tabular-nums">
-                        {order.quantity} {order.unitLabel}
-                      </span>
-                    </div>
-                  </div>
-                  <a
-                    href={whatsappLink(
-                      `שלום, לגבי פנייתך לדלפק סבן על ${order.productName} (כמות: ${order.quantity}).`,
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full h-10 rounded-xl bg-[#059669] text-white text-xs font-bold flex items-center justify-center gap-1.5"
-                  >
-                    <Smartphone className="size-3.5" />
-                    <span>שוחח בוואטסאפ</span>
-                  </a>
-                </div>
-              ),
-            )}
-          </div>
-        </main>
-      )}
-
-      {/* MODE 4: CLIENT APP */}
+      {/* MODE 5: CLIENT APP */}
       {viewMode === "client" && (
         <div className="relative z-30 min-h-screen">
           <ClientAppView />
@@ -978,6 +1011,7 @@ export function Index() {
       {(viewMode === "catalog" || viewMode === "tv") && (
         <QrOrderDrawer
           mediaItems={mediaItems}
+          whatsappNumber={whatsappNumber}
           onStartNewScan={() => {
             setSearchQuery("");
             setSelectedCategory("הכל");
@@ -989,15 +1023,19 @@ export function Index() {
 
       {/* Noa Assistant Widget in TV/POS modes */}
       {(viewMode === "tv" || viewMode === "pos") && (
-        <NoaChat product={currentProduct} screenId={selectedScreen} />
+        <NoaChat
+          {...(currentProduct ? { product: currentProduct } : {})}
+          screenId={selectedScreen}
+          whatsappNumber={whatsappNumber}
+        />
       )}
 
-      {/* Quick Media Admin Modal */}
+      {/* Quick Media Admin Modal (PIN/Token Gated inside component) */}
       <QuickMediaAdminModal
         isOpen={adminOpen}
         onClose={() => setAdminOpen(false)}
-        defaultSku={viewMode === "tv" ? currentProduct?.sku : ""}
-        onSynced={() => fetchCatalogData(true)}
+        defaultSku={viewMode === "tv" ? currentProduct?.sku || "" : ""}
+        onSynced={() => void fetchCatalogData(true)}
       />
     </div>
   );

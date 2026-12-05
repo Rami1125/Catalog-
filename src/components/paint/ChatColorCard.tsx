@@ -296,7 +296,7 @@ export const ChatColorCard: React.FC<ChatColorCardProps> = ({
         color={color}
         open={orderModalOpen}
         onClose={() => setOrderModalOpen(false)}
-        onOrderSuccess={onOrderSuccess}
+        {...(onOrderSuccess ? { onOrderSuccess } : {})}
       />
     </>
   );

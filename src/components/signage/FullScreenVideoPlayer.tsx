@@ -90,6 +90,8 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
       }
     };
 
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
     const onError = () => {
       // If primary video source (e.g. Drive) fails, fallback to local file
       if (!isFallbackMode && (video.fallbackSrc || video.videoSrc !== videoSrc)) {
@@ -98,10 +100,9 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
       } else {
         setHasError(true);
         // Fallback return after 3 seconds
-        const t = setTimeout(() => {
+        fallbackTimer = setTimeout(() => {
           onFinished();
         }, 3000);
-        return () => clearTimeout(t);
       }
     };
 
@@ -110,6 +111,7 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
     el.addEventListener("error", onError);
 
     return () => {
+      if (fallbackTimer) clearTimeout(fallbackTimer);
       el.removeEventListener("timeupdate", onTimeUpdate);
       el.removeEventListener("ended", onEnded);
       el.removeEventListener("error", onError);

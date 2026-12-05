@@ -73,7 +73,7 @@ export const SabanColorAssistant: React.FC<SabanColorAssistantProps> = ({
         color={selectedColor}
         onColorChange={handleSelectColor}
         onOpenPalette={() => setPaletteDrawerOpen(true)}
-        onOrderSuccess={onOrderSubmitted}
+        {...(onOrderSubmitted ? { onOrderSuccess: onOrderSubmitted } : {})}
       />
 
       {/* Part 1: Color Palette Drawer / Modal */}

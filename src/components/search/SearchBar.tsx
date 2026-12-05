@@ -1,23 +1,21 @@
 // ============================================================================
-// Component: SearchBar — Smart Debounced Search (>=3 chars, FlyTo, Keyboard nav)
-// Version: 3.0.0
+// Component: SearchBar — Price-Free Live Product Search (>=3 chars)
 // ============================================================================
 
-import React, { useState, useEffect, useRef } from "react";
-import { Search, X, Package } from "lucide-react";
-import { PRODUCTS_CATALOG } from "@/lib/products";
-import { Product, ClientRecord } from "@/types";
+import React, { useEffect, useRef, useState } from "react";
+import { Package, Search, X } from "lucide-react";
+import type { Product } from "@/lib/sku";
 
 interface SearchBarProps {
+  products?: Product[];
   onSelectProduct?: (product: Product) => void;
-  onSelectClient?: (client: ClientRecord) => void;
-  onFlyToCoordinates?: (coords: { lat: number; lng: number }) => void;
   placeholder?: string;
 }
 
 export const SearchBar: React.FC<SearchBarProps> = ({
+  products = [],
   onSelectProduct,
-  placeholder = "חיפוש מק״ט, שם מוצר, לקוח או אתר פריקה (לפחות 3 אותיות)...",
+  placeholder = "חיפוש מק״ט, שם מוצר או מילות מפתח (לפחות 3 תווים)...",
 }) => {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -27,7 +25,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   useEffect(() => {
     const handler = setTimeout(() => {
       setDebouncedQuery(query.trim());
-    }, 300);
+    }, 250);
     return () => clearTimeout(handler);
   }, [query]);
 
@@ -42,14 +40,18 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   }, []);
 
   const hasMinChars = debouncedQuery.length >= 3;
+  const qLower = debouncedQuery.toLowerCase();
 
   const matchedProducts = hasMinChars
-    ? PRODUCTS_CATALOG.filter(
-        (p) =>
-          p.sku.includes(debouncedQuery) ||
-          p.name.includes(debouncedQuery) ||
-          p.description.includes(debouncedQuery),
-      ).slice(0, 5)
+    ? products
+        .filter(
+          (p) =>
+            p.sku.toLowerCase().includes(qLower) ||
+            p.name.toLowerCase().includes(qLower) ||
+            (p.slangKeywords || "").toLowerCase().includes(qLower) ||
+            (p.description || "").toLowerCase().includes(qLower),
+        )
+        .slice(0, 6)
     : [];
 
   const handleSelectProduct = (product: Product) => {
@@ -117,8 +119,8 @@ export const SearchBar: React.FC<SearchBarProps> = ({
                       <p className="text-[10px] text-slate-400 font-mono">מק״ט: {product.sku}</p>
                     </div>
                   </div>
-                  <span className="rounded-md bg-amber-400/20 px-2 py-0.5 text-xs font-black text-amber-400">
-                    {product.basePrice} ₪
+                  <span className="rounded-md bg-emerald-700/25 px-2 py-0.5 text-xs font-bold text-emerald-300">
+                    {product.unitLabel}
                   </span>
                 </button>
               ))}

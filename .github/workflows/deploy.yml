@@ -1,9 +1,17 @@
-name: Deploy SabanOS Unified Brain to Vercel
+# Single Deployment Path Recommendation:
+# Disable Vercel's automatic Git deployment in the Vercel Dashboard
+# (Project Settings -> Git -> Ignored Build Step or disconnect auto-deploy)
+# so GitHub Actions is the ONLY pipeline deploying .vercel/output via --prebuilt --prod.
+name: Deploy Saban Smart Signage to Vercel
 
 on:
   push:
     branches:
       - main
+
+concurrency:
+  group: vercel-prod-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -24,13 +32,17 @@ jobs:
       - name: Lint Codebase
         run: npm run lint
 
-      - name: Build Application
+      - name: Build Application (.vercel/output via Nitro vercel preset)
         run: npm run build
 
-      - name: Deploy to Vercel
+      - name: Verify Vercel Build Output
+        run: test -d .vercel/output/functions/__server.func
+
+      - name: Deploy Prebuilt Output to Vercel Production
         uses: amondnet/vercel-action@v25
         with:
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-          vercel-args: "--prod"
+          vercel-args: "--prebuilt --prod"
+          working-directory: "."

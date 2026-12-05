@@ -17,7 +17,7 @@ export interface QrCartItem {
 
 export const QR_CART_STORAGE_KEY = "saban_qr_cart";
 export const QR_CART_EVENT = "saban:qr_cart:change";
-export const WHATSAPP_ORDER_PHONE = "972508861080";
+export const WHATSAPP_ORDER_PHONE = "972508860896";
 
 export function readQrCart(): QrCartItem[] {
   if (typeof window === "undefined") return [];
@@ -106,8 +106,10 @@ export function buildWhatsAppOrderMessage(params: {
   ].join("\n");
 }
 
-export function buildWhatsAppOrderUrl(message: string): string {
-  return `https://api.whatsapp.com/send?phone=${WHATSAPP_ORDER_PHONE}&text=${encodeURIComponent(
-    message,
-  )}`;
+export function buildWhatsAppOrderUrl(
+  message: string,
+  phone: string = WHATSAPP_ORDER_PHONE,
+): string {
+  const cleanedPhone = phone.replace(/\D/g, "") || WHATSAPP_ORDER_PHONE;
+  return `https://api.whatsapp.com/send?phone=${cleanedPhone}&text=${encodeURIComponent(message)}`;
 }

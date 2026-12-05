@@ -13,6 +13,7 @@ export const OfflineIndicator: React.FC<{ pendingCount?: number }> = ({ pendingC
       const timer = setTimeout(() => setShowReconnected(false), 3000);
       return () => clearTimeout(timer);
     }
+    return undefined;
   }, [isOnline]);
 
   if (!isOnline) {

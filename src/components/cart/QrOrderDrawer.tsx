@@ -12,6 +12,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import type { MediaRepoItem } from "@/lib/media-repo";
 import {
   buildWhatsAppOrderMessage,
   buildWhatsAppOrderUrl,
@@ -23,10 +24,10 @@ import {
   type QrCartItem,
   type SupplyMethod,
 } from "@/lib/qr-cart";
-import type { MediaRepoItem } from "@/lib/media-repo";
 
 interface QrOrderDrawerProps {
   mediaItems?: MediaRepoItem[];
+  whatsappNumber?: string;
   onStartNewScan?: () => void;
 }
 
@@ -36,14 +37,18 @@ const SUPPLY_METHODS: SupplyMethod[] = [
   "משלוח משאית חלוקה",
 ];
 
-export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawerProps) {
+export function QrOrderDrawer({
+  mediaItems = [],
+  whatsappNumber,
+  onStartNewScan,
+}: QrOrderDrawerProps) {
   const [items, setItems] = useState<QrCartItem[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [city, setCity] = useState("הוד השרון");
   const [supplyMode, setSupplyMode] = useState<SupplyMethod>("איסוף עצמי מהסניף");
+  const [isSending, setIsSending] = useState(false);
 
-  // Celebratory SUCCESS_ORDER Confirmation Modal state
   const [confirmationData, setConfirmationData] = useState<{
     whatsappUrl: string;
     messageText: string;
@@ -70,17 +75,43 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
     return mediaItems.find((m) => m.mediaCode.trim().toUpperCase() === "SUCCESS_ORDER") || null;
   }, [mediaItems]);
 
-  const handleCheckoutWhatsApp = () => {
-    if (items.length === 0) return;
+  const handleCheckoutWhatsApp = async () => {
+    if (items.length === 0 || isSending) return;
+    setIsSending(true);
+
     const messageText = buildWhatsAppOrderMessage({
       items,
       supplyMode,
       city,
       customerName,
     });
-    const whatsappUrl = buildWhatsAppOrderUrl(messageText);
+    const whatsappUrl = buildWhatsAppOrderUrl(messageText, whatsappNumber);
 
-    // Trigger WhatsApp redirect safely without window.alert/window.open issues
+    // Sync to cross-device counter queue & Google Sheets (non-blocking for UX smoothness)
+    const syncPromises = items.map((item) =>
+      fetch("/api/sheets-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "append_order",
+          order: {
+            sku: item.sku,
+            productName: item.name,
+            unitLabel: item.unitLabel,
+            quantity: item.quantity,
+            ...(item.deposit ? { deposit: item.deposit } : {}),
+            warehouse: item.warehouse || "סניף החרש 10 (מחסן 4)",
+            branchName: item.warehouse || "סניף החרש 10 (מחסן 4)",
+            source: "סריקת QR / PWA",
+            note: `${supplyMode}${city.trim() ? ` · יעד: ${city.trim()}` : ""}`,
+            ...(customerName.trim() ? { clientName: customerName.trim() } : {}),
+            createdAt: Date.now(),
+          },
+        }),
+      }).catch(() => null),
+    );
+    await Promise.allSettled(syncPromises);
+
     const link = document.createElement("a");
     link.href = whatsappUrl;
     link.target = "_blank";
@@ -98,6 +129,7 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
       customerName,
     });
     setIsDrawerOpen(false);
+    setIsSending(false);
   };
 
   const handleResetAndNewScan = () => {
@@ -112,7 +144,6 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
 
   return (
     <>
-      {/* Floating Bottom Bar (<= 15% mobile viewport height) */}
       {items.length > 0 && !isDrawerOpen && !confirmationData && (
         <div dir="rtl" className="fixed bottom-0 inset-x-0 z-40 px-4 pb-4 pt-2 pointer-events-none">
           <div className="mx-auto max-w-2xl pointer-events-auto">
@@ -122,7 +153,7 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
               className="w-full min-h-[54px] rounded-2xl bg-[#0f172a] text-white px-4 py-3 shadow-xl border border-slate-700/80 flex items-center justify-between gap-3 hover:bg-slate-800 active:scale-[0.99] transition-all cursor-pointer"
             >
               <div className="flex items-center gap-3">
-                <span className="flex size-9 items-center justify-center rounded-xl bg-[#059669] text-white font-bold text-sm tabular-nums shrink-0">
+                <span className="flex size-9 items-center justify-center rounded-xl bg-[#047857] text-white font-bold text-sm tabular-nums shrink-0">
                   {items.length}
                 </span>
                 <div className="text-right">
@@ -130,12 +161,12 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                     רשימת ההזמנה שלך ({totalUnits} יח׳)
                   </p>
                   <p className="text-xs text-slate-300 leading-tight mt-0.5">
-                    לחץ לעריכה ושליחה לוואטסאפ הזמנות
+                    לחץ לעריכה ושליחה לדלפק ולוואטסאפ הזמנות
                   </p>
                 </div>
               </div>
 
-              <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#059669] px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#047857] px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0">
                 <ShoppingBag className="size-4" />
                 <span>פתח הזמנה</span>
               </span>
@@ -144,7 +175,6 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
         </div>
       )}
 
-      {/* Slide-Up Order Drawer */}
       {isDrawerOpen && (
         <div
           dir="rtl"
@@ -155,10 +185,8 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
             className="w-full sm:max-w-lg max-h-[90vh] bg-[#f8fafc] text-[#0f172a] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Mobile drag handle */}
             <div className="sm:hidden w-10 h-1.5 bg-slate-300 rounded-full mx-auto mt-3 shrink-0" />
 
-            {/* Drawer Header */}
             <div className="px-5 py-4 bg-[#0f172a] text-white flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5">
                 <span className="inline-flex items-center justify-center rounded-lg bg-[#f59e0b] text-[#0f172a] font-bold text-xs px-2 py-1">
@@ -182,9 +210,7 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
               </button>
             </div>
 
-            {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Items List */}
               <div className="space-y-3">
                 {items.map((item) => (
                   <div
@@ -235,7 +261,6 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                 ))}
               </div>
 
-              {/* Supply Method Selector */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                   <Truck className="size-4 text-slate-500" />
@@ -262,7 +287,6 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                 </div>
               </div>
 
-              {/* Customer Name & Target City */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label
@@ -278,7 +302,7 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="למשל: אבי כהן בנייה"
-                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
                   />
                 </div>
 
@@ -296,39 +320,37 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                     placeholder="למשל: הוד השרון / רעננה"
-                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#047857]"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Footer Checkout CTA */}
             <div className="p-4 bg-white border-t border-slate-200 space-y-2.5 shrink-0">
               <button
                 type="button"
+                disabled={isSending}
                 onClick={handleCheckoutWhatsApp}
-                className="w-full min-h-[50px] rounded-2xl bg-[#059669] hover:bg-emerald-700 text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all cursor-pointer"
+                className="w-full min-h-[50px] rounded-2xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 shadow-sm active:scale-[0.99] transition-all cursor-pointer"
               >
                 <MessageCircle className="size-5" />
-                <span>שלח רשימה בוואטסאפ להזמנות</span>
+                <span>{isSending ? "משדר לדלפק..." : "שדר לדלפק ושלח בוואטסאפ"}</span>
               </button>
 
               <p className="text-[11px] text-slate-500 text-center">
-                ח. סבן (1994) בע״מ • סניף החרש 10: 09-7402575 • סניף התלמיד 6: 09-7602010
+                ח. סבן (1994) בע״מ • סניף החרש 10 • סניף התלמיד 6, הוד השרון
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Celebratory SUCCESS_ORDER Confirmation Modal */}
       {confirmationData && (
         <div
           dir="rtl"
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
         >
           <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden">
-            {/* SUCCESS_ORDER Graphic from מאגר_מדיה */}
             <div className="relative aspect-[16/9] bg-[#0f172a] flex items-center justify-center overflow-hidden">
               {successMedia?.normalizedUrl ? (
                 <img
@@ -339,8 +361,8 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center text-white p-6 text-center">
-                  <CheckCircle2 className="size-12 text-[#059669] mb-2" />
-                  <p className="text-lg font-bold">רשימת ההזמנה מוכנה בוואטסאפ!</p>
+                  <CheckCircle2 className="size-12 text-[#047857] mb-2" />
+                  <p className="text-lg font-bold">הרשימה נקלטה ושודרה!</p>
                 </div>
               )}
               <button
@@ -355,18 +377,17 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
 
             <div className="p-5 space-y-4">
               <div className="flex items-start gap-3">
-                <div className="size-10 rounded-2xl bg-emerald-50 text-[#059669] flex items-center justify-center shrink-0">
+                <div className="size-10 rounded-2xl bg-emerald-50 text-[#047857] flex items-center justify-center shrink-0">
                   <CheckCircle2 className="size-6" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-slate-900">ההזמנה הועברה לוואטסאפ!</h3>
+                  <h3 className="text-lg font-bold text-slate-900">ההזמנה נקלטה ושודרה!</h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    צוות ההזמנות של ח. סבן קיבל את הפירוט ללא צורך בהמתנה בדלפק.
+                    הפריטים סונכרנו לתור הדלפק ולהזמנה בוואטסאפ.
                   </p>
                 </div>
               </div>
 
-              {/* Order Summary (Price-Free) */}
               <div className="rounded-2xl bg-[#f8fafc] border border-slate-200 p-3.5 space-y-2 max-h-44 overflow-y-auto">
                 {confirmationData.itemsSnapshot.map((item) => (
                   <div
@@ -393,7 +414,7 @@ export function QrOrderDrawer({ mediaItems = [], onStartNewScan }: QrOrderDrawer
                   href={confirmationData.whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[44px] rounded-xl bg-[#059669] hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 flex items-center justify-center gap-1.5"
+                  className="min-h-[44px] rounded-xl bg-[#047857] hover:bg-emerald-800 text-white font-bold text-xs px-4 py-2.5 flex items-center justify-center gap-1.5"
                 >
                   <MessageCircle className="size-4" />
                   <span>פתח שוב בוואטסאפ</span>

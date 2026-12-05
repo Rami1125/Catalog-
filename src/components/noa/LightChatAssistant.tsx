@@ -433,7 +433,6 @@ export const LightChatAssistant: React.FC<LightChatAssistantProps> = ({
           productName: text,
           quantity: 1,
           unitLabel: "הזמנה",
-          estimatedCost: 0, // Shielded price
           note: `הזמנת לקוח מהצ'אט הבהיר | סניף: ${activeBranchObj.name}`,
           source: "light_chat_assistant",
         });
@@ -480,8 +479,8 @@ export const LightChatAssistant: React.FC<LightChatAssistantProps> = ({
         text: replyText,
         time: new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }),
         chips,
-        branchCard,
-        orderConfirmation,
+        ...(branchCard ? { branchCard } : {}),
+        ...(orderConfirmation ? { orderConfirmation } : {}),
       };
 
       setMessages((prev) => [...prev, assistantMsg]);

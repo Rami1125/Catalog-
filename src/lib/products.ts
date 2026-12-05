@@ -11,7 +11,7 @@ export type Companion = {
   reason: string;
 };
 
-export interface Product extends Partial<BaseProduct> {
+export interface Product extends Omit<Partial<BaseProduct>, "category" | "preferredWarehouse"> {
   sku: string;
   name: string;
   category: BaseProduct["category"] | string;
@@ -58,8 +58,6 @@ export interface Product extends Partial<BaseProduct> {
   displayDuration?: number;
   isActive?: boolean;
 }
-
-export { type Product };
 
 export const PRODUCTS_CATALOG: Product[] = [
   // אגרגטים ושקים גדולים
@@ -385,7 +383,7 @@ export function searchProducts(query: string): Product[] {
     (p) =>
       p.sku.toLowerCase().includes(clean) ||
       p.name.toLowerCase().includes(clean) ||
-      p.description.toLowerCase().includes(clean),
+      (p.description || "").toLowerCase().includes(clean),
   );
 }
 

@@ -5,17 +5,19 @@ import { usePWAInstall } from "@/hooks/usePWAInstall";
 interface PWAInstallButtonProps {
   className?: string;
   variant?: "badge" | "button" | "banner";
+  hidePrompt?: boolean;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   className = "",
   variant = "badge",
+  hidePrompt = false,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
-  // If already running inside standalone PWA mode, don't show prompt
-  if (isInstalled) {
+  // If suppressed (TV/Kiosk) or already running inside standalone PWA mode, don't show prompt
+  if (hidePrompt || isInstalled) {
     return null;
   }
 

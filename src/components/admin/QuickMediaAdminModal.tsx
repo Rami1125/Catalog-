@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, ImagePlus, Link2, RefreshCw, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
+import { AdminAuthGate } from "@/components/admin/AdminAuthGate";
 import { normalizeMediaUrl } from "@/lib/media-repo";
 
 interface QuickMediaAdminModalProps {
@@ -56,6 +57,7 @@ export function QuickMediaAdminModal({
       const res = await fetch("/api/sheets-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "upsert_media",
           mediaCode: resolvedMediaCode,
@@ -64,9 +66,14 @@ export function QuickMediaAdminModal({
           linkedSku: preset === "CUSTOM_SKU" ? cleanSku : "",
           directUrl: directUrl.trim(),
           triggers: triggers.trim(),
-          updatedBy: "ראמי מסארווה",
+          updatedBy: "מנהל דלפק",
         }),
       });
+
+      if (res.status === 401) {
+        toast.error("הגישה פגה או אינה מורשית. נא להתחבר מחדש.");
+        return;
+      }
 
       const data = (await res.json()) as { success?: boolean; syncedToSheet?: boolean };
       if (data.success) {
@@ -117,121 +124,128 @@ export function QuickMediaAdminModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
-          <div className="space-y-1.5">
-            <label htmlFor="media-preset" className="text-xs font-bold text-slate-700 block">
-              יעד מדיה / קמפיין
-            </label>
-            <select
-              id="media-preset"
-              value={preset}
-              onChange={(e) => setPreset(e.target.value)}
-              className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
-            >
-              {PRESET_MEDIA_CODES.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="overflow-y-auto">
+          <AdminAuthGate
+            title="הרשאת עדכון מאגר המדיה"
+            subtitle="נדרש קוד מנהל לשמירה ישירה לגיליון Google Sheets"
+          >
+            <form onSubmit={handleSubmit} className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="media-preset" className="text-xs font-bold text-slate-700 block">
+                  יעד מדיה / קמפיין
+                </label>
+                <select
+                  id="media-preset"
+                  value={preset}
+                  onChange={(e) => setPreset(e.target.value)}
+                  className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
+                >
+                  {PRESET_MEDIA_CODES.map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          {preset === "CUSTOM_SKU" && (
-            <div className="space-y-1.5">
-              <label htmlFor="media-sku" className="text-xs font-bold text-slate-700 block">
-                מק״ט מוצר לקישור (יישמר כ-{resolvedMediaCode})
-              </label>
-              <input
-                id="media-sku"
-                type="text"
-                value={skuInput}
-                onChange={(e) => setSkuInput(e.target.value)}
-                placeholder="למשל: 10002 או 112260"
-                className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
-              />
-            </div>
-          )}
+              {preset === "CUSTOM_SKU" && (
+                <div className="space-y-1.5">
+                  <label htmlFor="media-sku" className="text-xs font-bold text-slate-700 block">
+                    מק״ט מוצר לקישור (יישמר כ-{resolvedMediaCode})
+                  </label>
+                  <input
+                    id="media-sku"
+                    type="text"
+                    value={skuInput}
+                    onChange={(e) => setSkuInput(e.target.value)}
+                    placeholder="למשל: 10002 או 112260"
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
+                  />
+                </div>
+              )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="media-url"
-              className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
-            >
-              <Link2 className="size-3.5 text-slate-500" />
-              <span>קישור ישיר לתמונה (Google Drive / ibb.co / GitHub)</span>
-            </label>
-            <input
-              id="media-url"
-              type="url"
-              dir="ltr"
-              value={directUrl}
-              onChange={(e) => setDirectUrl(e.target.value)}
-              placeholder="https://drive.google.com/file/d/.../view"
-              className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
-            />
-            {previewUrl && (
-              <div className="mt-2 rounded-2xl border border-slate-200 bg-white p-2 flex items-center gap-3">
-                <img
-                  src={previewUrl}
-                  alt="תצוגה מקדימה"
-                  referrerPolicy="no-referrer"
-                  className="size-16 rounded-xl object-contain bg-slate-50 border border-slate-100 shrink-0"
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="media-url"
+                  className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
+                >
+                  <Link2 className="size-3.5 text-slate-500" />
+                  <span>קישור ישיר לתמונה (Google Drive / ibb.co / GitHub)</span>
+                </label>
+                <input
+                  id="media-url"
+                  type="url"
+                  dir="ltr"
+                  value={directUrl}
+                  onChange={(e) => setDirectUrl(e.target.value)}
+                  placeholder="https://drive.google.com/file/d/.../view"
+                  className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#f59e0b]"
                 />
-                <div className="min-w-0 flex-1 text-left" dir="ltr">
-                  <p className="text-[11px] font-bold text-[#059669] flex items-center gap-1">
-                    <CheckCircle2 className="size-3.5" />
-                    <span>Normalized URL</span>
-                  </p>
-                  <p className="text-[10px] font-mono text-slate-500 truncate">{previewUrl}</p>
+                {previewUrl && (
+                  <div className="mt-2 rounded-2xl border border-slate-200 bg-white p-2 flex items-center gap-3">
+                    <img
+                      src={previewUrl}
+                      alt="תצוגה מקדימה"
+                      referrerPolicy="no-referrer"
+                      className="size-16 rounded-xl object-contain bg-slate-50 border border-slate-100 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 text-left" dir="ltr">
+                      <p className="text-[11px] font-bold text-[#059669] flex items-center gap-1">
+                        <CheckCircle2 className="size-3.5" />
+                        <span>Normalized URL</span>
+                      </p>
+                      <p className="text-[10px] font-mono text-slate-500 truncate">{previewUrl}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <label htmlFor="media-lang" className="text-xs font-bold text-slate-700 block">
+                    שפת תצוגה
+                  </label>
+                  <select
+                    id="media-lang"
+                    value={lang}
+                    onChange={(e) => setLang(e.target.value as "he" | "ar")}
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
+                  >
+                    <option value="he">עברית (he)</option>
+                    <option value="ar">ערבית (ar)</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2 space-y-1.5">
+                  <label
+                    htmlFor="media-triggers"
+                    className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
+                  >
+                    <Sparkles className="size-3.5 text-amber-500" />
+                    <span>מילות טריגר ונרדפות (עברית / ערבית)</span>
+                  </label>
+                  <input
+                    id="media-triggers"
+                    type="text"
+                    value={triggers}
+                    onChange={(e) => setTriggers(e.target.value)}
+                    placeholder="מלט, צמנט, اسمنت, רמל..."
+                    className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
+                  />
                 </div>
               </div>
-            )}
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <label htmlFor="media-lang" className="text-xs font-bold text-slate-700 block">
-                שפת תצוגה
-              </label>
-              <select
-                id="media-lang"
-                value={lang}
-                onChange={(e) => setLang(e.target.value as "he" | "ar")}
-                className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="w-full min-h-[48px] rounded-2xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 cursor-pointer"
               >
-                <option value="he">עברית (he)</option>
-                <option value="ar">ערבית (ar)</option>
-              </select>
-            </div>
-
-            <div className="sm:col-span-2 space-y-1.5">
-              <label
-                htmlFor="media-triggers"
-                className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
-              >
-                <Sparkles className="size-3.5 text-amber-500" />
-                <span>מילות טריגר ונרדפות (עברית / ערבית)</span>
-              </label>
-              <input
-                id="media-triggers"
-                type="text"
-                value={triggers}
-                onChange={(e) => setTriggers(e.target.value)}
-                placeholder="מלט, צמנט, اسمنت, רמל..."
-                className="w-full h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
-              />
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isSaving}
-            className="w-full min-h-[48px] rounded-2xl bg-[#059669] hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm px-5 py-3 flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <RefreshCw className={`size-4 ${isSaving ? "animate-spin" : ""}`} />
-            <span>{isSaving ? "שומר ומסנכרן גיליון..." : "שמור וסנכרן למאגר המדיה"}</span>
-          </button>
-        </form>
+                <RefreshCw className={`size-4 ${isSaving ? "animate-spin" : ""}`} />
+                <span>{isSaving ? "שומר ומסנכרן גיליון..." : "שמור וסנכרן למאגר המדיה"}</span>
+              </button>
+            </form>
+          </AdminAuthGate>
+        </div>
       </div>
     </div>
   );

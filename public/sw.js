@@ -1,103 +1,127 @@
 // ============================================================================
-// Service Worker: SabanOS Offline Cache & OneSignal Push Integration
-// Version: 3.0.0
+// Service Worker: Saban Smart Signage PWA & OneSignal Push Integration
+// Version: 4.0.0
 // ============================================================================
 
-const CACHE_NAME = "saban-brain-v3.0.0";
+const STATIC_CACHE = "saban-static-v4.0.0";
 const STATIC_ASSETS = [
-  "/",
-  "/manifest.json",
-  "/assets/noa-avatar.png",
-  "/assets/icon-192.png",
-  "/assets/icon-512.png",
+  "/manifest.webmanifest",
+  "/offline.html",
+  "/pwa-192x192.png",
+  "/pwa-512x512.png",
+  "/pwa-maskable-512x512.png",
+  "/apple-touch-icon.png",
+  "/icon.svg",
+  "/favicon.ico",
 ];
 
 // OneSignal Web Push SDK
-importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
+try {
+  importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
+} catch {
+  // Ignore if OneSignal script cannot be imported offline
+}
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)));
+  event.waitUntil(
+    caches.open(STATIC_CACHE).then((cache) =>
+      Promise.allSettled(STATIC_ASSETS.map((url) => cache.add(url)))
+    )
+  );
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
+    caches.keys().then((keys) =>
+      Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) return caches.delete(key);
-        }),
-      );
-    }),
+          if (key !== STATIC_CACHE) return caches.delete(key);
+          return Promise.resolve(false);
+        })
+      )
+    )
   );
   self.clients.claim();
 });
 
-// Network-First with Cache Fallback for GViz CSV; Cache-First for static assets
+function isLiveApiRequest(url) {
+  if (url.pathname.startsWith("/api/")) return true;
+  if (url.hostname === "script.google.com" || url.hostname === "script.googleusercontent.com") return true;
+  if (url.hostname === "docs.google.com" && url.pathname.includes("/gviz/")) return true;
+  return false;
+}
+
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
+  const { request } = event;
+  const url = new URL(request.url);
 
-  if (event.request.method !== "GET") return;
+  // Never intercept non-GET mutations (POST/PATCH/DELETE) or live API/Apps Script endpoints
+  if (request.method !== "GET" || isLiveApiRequest(url)) {
+    return;
+  }
 
-  if (url.hostname === "docs.google.com" && url.pathname.includes("/gviz/tq")) {
+  // Navigation requests: Network-first with offline.html fallback
+  if (request.mode === "navigate") {
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          return response;
-        })
-        .catch(() => caches.match(event.request)),
+      fetch(request).catch(async () => {
+        const cachedOffline = await caches.match("/offline.html");
+        return cachedOffline || Response.error();
+      })
     );
     return;
   }
 
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return (
-        cached ||
-        fetch(event.request).then((response) => {
-          if (response.status === 200 && response.type === "basic") {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-      );
-    }),
-  );
+  // Same-origin static assets: Stale-While-Revalidate
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      caches.open(STATIC_CACHE).then(async (cache) => {
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((response) => {
+            if (response && response.ok && response.type === "basic") {
+              cache.put(request, response.clone()).catch(() => {});
+            }
+            return response;
+          })
+          .catch(() => cached);
+
+        return cached || networkPromise;
+      })
+    );
+  }
 });
 
 // OneSignal Push Notification Event Handler
 self.addEventListener("push", (event) => {
   if (!event.data) return;
-  const payload = event.data.json();
-  const title = payload.title || "ח. סבן — עדכון הזמנה 📦";
+  let payload = {};
+  try {
+    payload = event.data.json();
+  } catch {
+    payload = { body: event.data.text() };
+  }
+  const title = payload.title || "ח. סבן — עדכון הזמנה";
   const options = {
     body: payload.body || "ישנו עדכון סטטוס בהזמנתך בדלפק.",
-    icon: "/assets/icon-192.png",
-    badge: "/assets/icon-192.png",
+    icon: "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
     dir: "rtl",
     lang: "he",
     data: payload.data || {},
-    actions: [
-      { action: "open_chat", title: "פתח צ'אט נועה" },
-      { action: "close", title: "סגור" },
-    ],
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  if (event.action === "open_chat" || !event.action) {
-    event.waitUntil(
-      clients.matchAll({ type: "window" }).then((clientList) => {
-        for (const client of clientList) {
-          if (client.url === "/" && "focus" in client) return client.focus();
-        }
-        if (clients.openWindow) return clients.openWindow("/");
-      }),
-    );
-  }
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ("focus" in client) return client.focus();
+      }
+      if (clients.openWindow) return clients.openWindow("/?source=pwa");
+      return undefined;
+    })
+  );
 });

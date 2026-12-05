@@ -1,5 +1,5 @@
 import { createFileRoute, Navigate } from "@tanstack/react-router";
-import { normalizeSku } from "@/lib/products";
+import { normalizeSku } from "@/lib/sku";
 
 type ProductSearch = {
   sku?: string;
@@ -9,14 +9,12 @@ type ProductSearch = {
 };
 
 export const Route = createFileRoute("/product/")({
-  validateSearch: (search: Record<string, unknown>): ProductSearch => {
-    return {
-      sku: typeof search.sku === "string" ? search.sku : undefined,
-      source: typeof search.source === "string" ? search.source : undefined,
-      warehouse: typeof search.warehouse === "string" ? search.warehouse : undefined,
-      screen_id: typeof search.screen_id === "string" ? search.screen_id : undefined,
-    };
-  },
+  validateSearch: (search: Record<string, unknown>): ProductSearch => ({
+    ...(typeof search["sku"] === "string" ? { sku: search["sku"] } : {}),
+    ...(typeof search["source"] === "string" ? { source: search["source"] } : {}),
+    ...(typeof search["warehouse"] === "string" ? { warehouse: search["warehouse"] } : {}),
+    ...(typeof search["screen_id"] === "string" ? { screen_id: search["screen_id"] } : {}),
+  }),
   component: ProductIndex,
 });
 
@@ -34,7 +32,7 @@ function ProductIndex() {
       search={{
         source: search.source || "lobby_qr",
         warehouse: search.warehouse || "auto",
-        screen_id: search.screen_id || undefined,
+        ...(search.screen_id ? { screen_id: search.screen_id } : {}),
       }}
       replace
     />

@@ -55,7 +55,9 @@ export function calculateDeliveryPrice(
   fuelSurchargePercent: number = 0,
 ): PricingQuote {
   const matchedZone =
-    BASE_ZONES.find((z) => distanceKm <= z.maxRadiusKm) || BASE_ZONES[BASE_ZONES.length - 1];
+    BASE_ZONES.find((z) => distanceKm <= z.maxRadiusKm) ??
+    BASE_ZONES[BASE_ZONES.length - 1] ??
+    BASE_ZONES[0]!;
 
   const basePrice =
     deliveryType === "CRANE" ? matchedZone.craneBasePrice : matchedZone.flatbedBasePrice;

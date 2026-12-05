@@ -1,10 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { unauthorizedResponse, verifyAdminRequest } from "@/lib/auth.server";
+import { enqueueCounterOrder } from "@/lib/counter-queue.server";
 import { APPS_SCRIPT_ENDPOINT, invalidateLobbyCache } from "@/lib/lobby.server";
 
 export const DEFAULT_APPS_SCRIPT_URL = APPS_SCRIPT_ENDPOINT;
 
 interface SheetSyncPayload {
-  action: "append_order" | "log_chat" | "ping" | "upsert_media";
+  action?: "append_order" | "log_chat" | "ping" | "upsert_media";
   mediaCode?: string;
   eventType?: string;
   lang?: string;
@@ -13,21 +15,22 @@ interface SheetSyncPayload {
   triggers?: string;
   updatedBy?: string;
   order?: {
-    id: string;
+    id?: string;
     sku: string;
     productName: string;
-    unitLabel: string;
+    unitLabel?: string;
     quantity: number;
-    unitPrice?: number;
-    estimatedCost?: number;
-    warehouse: string;
-    branchName: string;
-    source: string;
+    deposit?: string;
+    warehouse?: string;
+    branchName?: string;
+    source?: string;
     screenId?: string;
     note?: string;
     clientPhone?: string;
     clientName?: string;
-    createdAt: number;
+    vehicleType?: string;
+    createdAt?: number | string;
+    companions?: Array<{ sku?: string; name: string; quantity?: string }>;
   };
   chat?: {
     id?: string;
@@ -37,7 +40,6 @@ interface SheetSyncPayload {
     question?: string;
     answer?: string;
     quantity?: string | number;
-    cost?: string | number;
     dispatched?: boolean;
     duration?: number;
   };
@@ -52,42 +54,34 @@ export const Route = createFileRoute("/api/sheets-sync")({
           const { getLobbyProductsCached } = await import("@/lib/lobby.server");
           const { products, media, source } = await getLobbyProductsCached();
 
-          return new Response(
-            JSON.stringify({
-              status: "connected",
-              webhookUrl,
-              source,
-              timestamp: new Date().toISOString(),
-              catalogCount: products.length,
-              mediaCount: media.length,
-              sheets: ["מילון_לוגיסט", "מאגר_מדיה"],
-            }),
-            {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            },
-          );
+          return Response.json({
+            status: "connected",
+            webhookUrl,
+            source,
+            timestamp: new Date().toISOString(),
+            catalogCount: products.length,
+            mediaCount: media.length,
+            sheets: ["מילון_לוגיסט", "מאגר_מדיה"],
+          });
         } catch (err) {
-          return new Response(
-            JSON.stringify({
-              status: "degraded",
-              webhookUrl,
-              error: String(err),
-            }),
-            {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            },
-          );
+          return Response.json({
+            status: "degraded",
+            webhookUrl,
+            error: String(err),
+          });
         }
       },
       POST: async ({ request }) => {
         try {
-          const body = (await request.json()) as SheetSyncPayload;
+          const body = (await request.json().catch(() => ({}))) as SheetSyncPayload;
           const webhookUrl = DEFAULT_APPS_SCRIPT_URL;
 
-          // 0. Bi-Directional Media Sync: upsert_media -> Apps Script (מאגר_מדיה + מילון_לוגיסט)
+          // 0. Bi-Directional Media Sync: ADMIN ONLY
           if (body.action === "upsert_media") {
+            if (!verifyAdminRequest(request)) {
+              return unauthorizedResponse("עדכון מדיה במאגר_מדיה מחייב הזדהות מנהל.");
+            }
+
             const mediaPayload = {
               action: "upsert_media",
               mediaCode: body.mediaCode || "",
@@ -96,7 +90,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
               linkedSku: body.linkedSku || "",
               directUrl: body.directUrl || "",
               triggers: body.triggers || "",
-              updatedBy: body.updatedBy || "ראמי מסארווה",
+              updatedBy: body.updatedBy || "מנהל דלפק",
             };
 
             let syncedToSheet = false;
@@ -119,21 +113,19 @@ export const Route = createFileRoute("/api/sheets-sync")({
 
             invalidateLobbyCache();
 
-            return new Response(
-              JSON.stringify({
-                success: true,
-                syncedToSheet,
-                media: mediaPayload,
-                remoteResult,
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            );
+            return Response.json({
+              success: true,
+              syncedToSheet,
+              media: mediaPayload,
+              remoteResult,
+            });
           }
 
-          // 1. Log chat to Apps Script
+          // 1. Log chat to Apps Script (Strictly price-free)
           if (body.action === "log_chat" && body.chat) {
             try {
               const chatPayload = {
+                action: "log_chat",
                 type: "chat",
                 chat: {
                   id: body.chat.id || `CHAT-${Date.now().toString(36)}`,
@@ -142,8 +134,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
                   branch: body.chat.branch || "סניף החרש 10 (מחסן 4)",
                   question: body.chat.question || "",
                   answer: body.chat.answer || "",
-                  quantity: body.chat.quantity || "",
-                  cost: body.chat.cost || "",
+                  quantity: body.chat.quantity || 0,
                   dispatched: Boolean(body.chat.dispatched),
                   duration: body.chat.duration || 0,
                 },
@@ -155,52 +146,79 @@ export const Route = createFileRoute("/api/sheets-sync")({
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
                 body: JSON.stringify(chatPayload),
                 redirect: "follow",
+                signal: AbortSignal.timeout(6000),
               });
 
               const result = await chatRes.json().catch(() => ({ success: true }));
-              return new Response(
-                JSON.stringify({
-                  success: true,
-                  syncedToSheet: true,
-                  chatLogged: true,
-                  result,
-                }),
-                { headers: { "Content-Type": "application/json" } },
-              );
+              return Response.json({
+                success: true,
+                syncedToSheet: true,
+                chatLogged: true,
+                result,
+              });
             } catch (chatErr) {
-              return new Response(
-                JSON.stringify({
-                  success: false,
-                  syncedToSheet: false,
-                  error: String(chatErr),
-                }),
-                { headers: { "Content-Type": "application/json" } },
-              );
+              return Response.json({
+                success: false,
+                syncedToSheet: false,
+                error: String(chatErr),
+              });
             }
           }
 
-          // 2. Append order to Apps Script
+          // 2. Append order to cross-device server queue + Apps Script (Zero Prices)
+          if (!body.order) {
+            return Response.json(
+              { success: false, error: "חסרים פרטי הזמנה לשליחה" },
+              { status: 400 },
+            );
+          }
+
+          const queuedOrder = await enqueueCounterOrder({
+            ...(body.order.id ? { id: body.order.id } : {}),
+            sku: body.order.sku,
+            productName: body.order.productName,
+            quantity: body.order.quantity,
+            unitLabel: body.order.unitLabel || "יח׳",
+            ...(body.order.deposit ? { depositLabel: body.order.deposit } : {}),
+            branchName: body.order.branchName || body.order.warehouse || "סניף החרש 10 (מחסן 4)",
+            ...(body.order.warehouse ? { warehouseLocation: body.order.warehouse } : {}),
+            ...(body.order.companions ? { companions: body.order.companions } : {}),
+            ...(body.order.clientName ? { customerName: body.order.clientName } : {}),
+            ...(body.order.clientPhone ? { customerPhone: body.order.clientPhone } : {}),
+            ...(body.order.vehicleType ? { vehicleType: body.order.vehicleType } : {}),
+            ...(body.order.note ? { note: body.order.note } : {}),
+            source: body.order.source || "סריקת QR / PWA",
+          });
+
+          let syncedToGoogleSheet = false;
           if (webhookUrl && webhookUrl.startsWith("http")) {
             try {
               const orderPayload = {
+                action: "append_order",
                 type: "order",
-                orderId: body.order?.id,
+                orderId: queuedOrder.orderNumber,
                 order: {
-                  id: body.order?.id,
-                  sku: body.order?.sku,
-                  productName: body.order?.productName,
-                  name: body.order?.productName,
-                  quantity: body.order?.quantity,
-                  unitLabel: body.order?.unitLabel,
-                  estimatedCost: body.order?.estimatedCost ?? 0,
-                  warehouse: body.order?.warehouse || body.order?.branchName,
-                  branch: body.order?.branchName || body.order?.warehouse,
-                  source: body.order?.source || "סריקת QR בנייד / PWA",
-                  screenId: body.order?.screenId || "pwa_client",
-                  note: body.order?.note || "",
-                  phone: body.order?.clientPhone || "",
-                  clientName: body.order?.clientName || "",
-                  createdAt: body.order?.createdAt,
+                  orderId: queuedOrder.orderNumber,
+                  sku: queuedOrder.sku,
+                  productName: queuedOrder.productName,
+                  quantity: queuedOrder.quantity,
+                  unitLabel: queuedOrder.unitLabel,
+                  originWarehouse: queuedOrder.branchName,
+                  destinationAddress: queuedOrder.note || "איסוף עצמי",
+                  items: [
+                    {
+                      sku: queuedOrder.sku,
+                      name: queuedOrder.productName,
+                      quantity: queuedOrder.quantity,
+                      unitLabel: queuedOrder.unitLabel,
+                    },
+                  ],
+                  clientName: queuedOrder.customerName || "",
+                  clientNumber: queuedOrder.customerPhone || "",
+                  source: body.order.source || "סריקת QR / PWA",
+                  screenId: body.order.screenId || "pwa_client",
+                  status: queuedOrder.status,
+                  note: queuedOrder.note || "",
                 },
                 timestamp: new Date().toISOString(),
               };
@@ -210,47 +228,27 @@ export const Route = createFileRoute("/api/sheets-sync")({
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
                 body: JSON.stringify(orderPayload),
                 redirect: "follow",
+                signal: AbortSignal.timeout(7000),
               });
-
-              if (sheetRes.ok) {
-                const sheetData = await sheetRes.json().catch(() => ({ success: true }));
-                return new Response(
-                  JSON.stringify({
-                    success: true,
-                    syncedToGoogleSheet: true,
-                    id: body.order?.id,
-                    branch: (sheetData as { branch?: string })?.branch,
-                    orderId: (sheetData as { orderId?: string })?.orderId,
-                  }),
-                  { headers: { "Content-Type": "application/json" } },
-                );
-              }
+              syncedToGoogleSheet = sheetRes.ok;
             } catch (forwardErr) {
-              console.warn("Could not forward to Google Sheets Apps Script:", forwardErr);
+              console.warn("Could not forward order to Google Sheets Apps Script:", forwardErr);
             }
           }
 
-          return new Response(
-            JSON.stringify({
-              success: true,
-              syncedToGoogleSheet: Boolean(webhookUrl),
-              storedLocally: true,
-              id: body.order?.id,
-              message: "נקלט במערכת שילוט ח. סבן וסונכרן לזיכרון",
-            }),
-            {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            },
-          );
+          return Response.json({
+            success: true,
+            syncedToGoogleSheet,
+            id: queuedOrder.id,
+            orderId: queuedOrder.orderNumber,
+            order: queuedOrder,
+            message: "ההזמנה נקלטה בתור הדלפק",
+          });
         } catch (error) {
           console.error("Sheets sync error:", error);
-          return new Response(
-            JSON.stringify({ error: "Internal sync error", details: String(error) }),
-            {
-              status: 500,
-              headers: { "Content-Type": "application/json" },
-            },
+          return Response.json(
+            { success: false, error: "Internal sync error", details: String(error) },
+            { status: 500 },
           );
         }
       },

@@ -1,9 +1,8 @@
 // ============================================================================
-// Counter Dispatch: Route Click & Collect Orders to Warehouse 4 or 1
-// Version: 3.2.0 (Added Paint Tinting Order Schema, Sample Seed & POS Sync)
+// Counter Dispatch: Client-Side Queue Helper (Zero Demo PII, Zero Prices)
 // ============================================================================
 
-import type { PaintTintOrderData } from "@/components/paint";
+import type { PaintTintOrderData } from "@/types/paintOrder";
 
 export interface DispatchCounterParams {
   id?: string;
@@ -11,7 +10,6 @@ export interface DispatchCounterParams {
   productName: string;
   quantity: number;
   unitLabel: string;
-  estimatedCost: number;
   note: string;
   source: string;
   screenId?: string;
@@ -32,92 +30,23 @@ export interface DispatchedQueueItem extends DispatchCounterParams {
 
 export type DispatchOrder = DispatchedQueueItem;
 
-export const DEFAULT_TINT_ORDER_889413: DispatchedQueueItem = {
-  id: "ORD-889413",
-  sku: "9889488",
-  productName: "סופרקריל מט טמבור — 10 ליטר (חצי פח)",
-  quantity: 1,
-  unitLabel: "חצי פח",
-  estimatedCost: 260,
-  note: "גוון 0524T (אפור בטון עדין) | בסיס P/A | סדרה: סופרקריל מט+ | הערות: צובע 40 מ״ר, בחישה במערבל ומדבקה על המכסה",
-  source: "נועה AI (צ'אט שילוט)",
-  timestamp: "2026-09-26T10:15:00.000Z",
-  createdAt: "2026-09-26T10:15:00.000Z",
-  customerName: "ראמי מסארוה",
-  customerPhone: "050-8860896",
-  customerStatus: "לקוח רשום (קבלן)",
-  branchName: "סניף החרש (מחסן 4)",
-  status: "ממתין להכנה בדלפק ⏳",
-  tintDetails: {
-    orderNumber: "ORD-889413",
-    dateTime: "26/09/2026 10:15",
-    branch: "סניף החרש (מחסן 4)",
-    source: "נועה AI (צ'אט שילוט)",
-    customerName: "ראמי מסארוה",
-    customerStatus: "לקוח רשום (קבלן)",
-    customerPhone: "050-8860896",
-    estimatedPickupTime: "11:15",
-    paintItem: {
-      sku: "9889488",
-      name: "סופרקריל מט טמבור — 10 ליטר (חצי פח)",
-      colorCode: "0524T",
-      colorName: "אפור בטון עדין",
-      colorHex: "#D6D5D0",
-      machineBase: "בסיס P/A",
-      series: "סופרקריל מט+",
-      quantity: "1 חצי פח",
-    },
-    companions: [
-      {
-        sku: "554102",
-        name: "רולר פרו 9 אינץ׳ מושלם עם ידית",
-        quantity: "1 יח׳",
-      },
-      {
-        sku: "663201",
-        name: "סרט הדבקה מסקנטייפ שריון עמיד",
-        quantity: "2 יח׳",
-      },
-    ],
-    operatorNotes: [
-      "הלקוח צובע 40 מ״ר קירות פנים.",
-      "לוודא בחישה במערבל צבע וסימון מדבקת גוון 0524T על המכסה.",
-    ],
-    status: "ממתין להכנה בדלפק ⏳",
-  },
-};
-
 const STORAGE_QUEUE_KEY = "saban_counter_dispatches";
 
-export function whatsappLink(text: string, phone: string = "972504482285"): string {
-  return `https://api.whatsapp.com/send?phone=${phone}&text=${encodeURIComponent(text)}`;
+export function whatsappLink(text: string, phone: string = "972508860896"): string {
+  const cleanPhone = phone.replace(/\D/g, "") || "972508860896";
+  return `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(text)}`;
 }
 
 export function readDispatchQueue(): DispatchedQueueItem[] {
-  if (typeof window === "undefined") return [DEFAULT_TINT_ORDER_889413];
+  if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_QUEUE_KEY);
-    if (!raw) {
-      const initial = [DEFAULT_TINT_ORDER_889413];
-      window.localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(initial));
-      return initial;
-    }
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      // Ensure ORD-889413 has its full tintDetails if present
-      const has889413 = parsed.some((item) => item.id === "ORD-889413");
-      if (!has889413) {
-        parsed.unshift(DEFAULT_TINT_ORDER_889413);
-        window.localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(parsed));
-      }
-      return parsed;
-    }
-    const initial = [DEFAULT_TINT_ORDER_889413];
-    window.localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(initial));
-    return initial;
+    return Array.isArray(parsed) ? parsed : [];
   } catch (err) {
     console.warn("Could not read dispatch queue from localStorage:", err);
-    return [DEFAULT_TINT_ORDER_889413];
+    return [];
   }
 }
 
@@ -134,7 +63,7 @@ export function dispatchToCounter(params: DispatchCounterParams) {
   try {
     if (typeof window !== "undefined") {
       const existing = readDispatchQueue();
-      const id = params.id || `ORD-${Math.floor(100000 + Math.random() * 900000)}`;
+      const id = params.id || `ORD-${Date.now().toString(36).toUpperCase()}`;
       const now = new Date().toISOString();
       existing.unshift({
         ...params,
@@ -148,7 +77,6 @@ export function dispatchToCounter(params: DispatchCounterParams) {
     console.warn("Could not save to local storage:", err);
   }
 
-  // הפעלת התראת OneSignal במידה וה-SDK נטען בדפדפן
   if (typeof window !== "undefined") {
     const win = window as unknown as {
       OneSignal?: {
@@ -160,12 +88,12 @@ export function dispatchToCounter(params: DispatchCounterParams) {
       try {
         win.OneSignal.push(() => {
           win.OneSignal?.sendSelfNotification(
-            "ח. סבן — הזמנת איסוף חדשה 📦",
+            "ח. סבן — הזמנת איסוף חדשה",
             `הזמנה עבור ${params.productName} (${params.quantity} ${params.unitLabel}) ממתינה לליקוט בדלפק.`,
           );
         });
       } catch {
-        //
+        // Ignore OneSignal notification error
       }
     }
   }

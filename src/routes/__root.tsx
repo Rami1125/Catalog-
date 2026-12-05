@@ -100,7 +100,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
           "מפרטים טכניים, צלצול מיקומי לדלפק, מחשבון כמויות, שמירת זיכרון במכשיר ובגליון ושידור הזמנות מהיר",
       },
       { property: "og:type", content: "website" },
-      { property: "og:url", content: "https://saban-smart-signage.vercel.app/" },
+      { property: "og:url", content: "https://tv-noa-three.vercel.app/" },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:site", content: "@saban1994" },
     ],
@@ -117,7 +117,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
       { rel: "icon", href: "/icon.svg", type: "image/svg+xml" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
-      { rel: "canonical", href: "https://saban-smart-signage.vercel.app/" },
+      { rel: "canonical", href: "https://tv-noa-three.vercel.app/" },
     ],
     scripts: [
       {

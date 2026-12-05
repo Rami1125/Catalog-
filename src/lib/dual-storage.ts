@@ -8,8 +8,6 @@ export interface SavedOrderItem {
   productName: string;
   unitLabel: string;
   quantity: number;
-  unitPrice: number;
-  estimatedCost: number;
   areaM2?: number;
   wastePercent?: number;
   warehouse: string;
@@ -20,7 +18,6 @@ export interface SavedOrderItem {
   createdAt: number;
   clientPhone?: string;
   clientName?: string;
-  // Dual Persistence state
   storedLocally: boolean;
   syncedToSheet: boolean;
   sheetSyncTimestamp?: number;
@@ -108,16 +105,11 @@ export function clearAllDeviceOrders(): void {
   window.dispatchEvent(new CustomEvent("saban:storage:change"));
 }
 
-/**
- * שמירה כפולה: שומר קודם בזיכרון המכשיר (מיידי), ובמקביל משדר לגליון Google Sheets
- */
 export async function dispatchDualPersistence(params: {
   sku: string;
   productName: string;
   unitLabel: string;
   quantity: number;
-  unitPrice: number;
-  estimatedCost: number;
   areaM2?: number;
   wastePercent?: number;
   warehouse: string;
@@ -134,7 +126,6 @@ export async function dispatchDualPersistence(params: {
   const phone = params.clientPhone || profile.phone;
   const name = params.clientName || profile.name;
 
-  // 1. שלב ראשון: שמירה בזיכרון המכשיר (זמין אופליין מיידית)
   const orderItem: SavedOrderItem = {
     ...params,
     id: orderId,
@@ -148,27 +139,21 @@ export async function dispatchDualPersistence(params: {
 
   saveOrderToDevice(orderItem);
 
-  // 2. שלב שני (במקביל): שידור וסנכרון לגליון Google Sheets
   const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
 
   if (!isOnline) {
-    console.info("[DualStorage] Offline mode: Order saved to device, queued for sheet sync.");
     queueForSheetSync(orderItem);
     return orderItem;
   }
 
-  // Attempt parallel sync
   syncItemToSheet(orderItem).catch((err) => {
-    console.warn("[DualStorage] Initial sheet sync attempt failed, queued in device memory:", err);
+    console.warn("[DualStorage] Initial sheet sync attempt failed, queued:", err);
     queueForSheetSync(orderItem);
   });
 
   return orderItem;
 }
 
-/**
- * שידור בפועל לגליון דרך ה-API הפנימי
- */
 export async function syncItemToSheet(item: SavedOrderItem): Promise<boolean> {
   try {
     const response = await fetch("/api/sheets-sync", {
@@ -181,8 +166,6 @@ export async function syncItemToSheet(item: SavedOrderItem): Promise<boolean> {
     });
 
     if (response.ok) {
-      const data = await response.json();
-      // עדכון סטטוס בזיכרון המכשיר כ-synced
       const updated: SavedOrderItem = {
         ...item,
         syncedToSheet: true,
@@ -236,9 +219,6 @@ export function getOfflinePendingCount(): number {
   }
 }
 
-/**
- * שוטף את תור האופליין ומשדר מחדש לגליון ברגע שחוזר האינטרנט
- */
 export async function flushOfflineQueue(): Promise<number> {
   if (typeof window === "undefined") return 0;
   try {
@@ -258,10 +238,8 @@ export async function flushOfflineQueue(): Promise<number> {
   }
 }
 
-// Auto-register online recovery listener in client browser
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
-    console.log("[DualStorage] Network restored: syncing offline queue to sheet...");
-    flushOfflineQueue();
+    void flushOfflineQueue();
   });
 }

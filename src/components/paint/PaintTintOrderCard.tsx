@@ -22,7 +22,7 @@ import { findColorByCode, type ColorShade } from "@/lib/colorFanDeck";
 import { whatsappLink } from "@/lib/counter-dispatch";
 import { playLocationChime } from "@/lib/location-chime";
 import { toast } from "sonner";
-import { type PaintTintOrderData, SAMPLE_ORD_889413 } from "@/types/paintOrder";
+import { EMPTY_PAINT_TINT_ORDER, type PaintTintOrderData } from "@/types/paintOrder";
 
 export interface PaintTintOrderCardProps {
   order?: PaintTintOrderData;
@@ -31,7 +31,7 @@ export interface PaintTintOrderCardProps {
 }
 
 export const PaintTintOrderCard: React.FC<PaintTintOrderCardProps> = ({
-  order = SAMPLE_ORD_889413,
+  order = EMPTY_PAINT_TINT_ORDER,
   className = "",
   onStatusChange,
 }) => {
@@ -377,7 +377,7 @@ export const PaintTintOrderCard: React.FC<PaintTintOrderCardProps> = ({
               rel="noreferrer"
             >
               <Check className="size-3.5 text-emerald-600" />
-              עדכון לקוח (ראמי מסארוה) בוואטסאפ
+              עדכון לקוח ({order.customerName}) בוואטסאפ
             </a>
           </Button>
 

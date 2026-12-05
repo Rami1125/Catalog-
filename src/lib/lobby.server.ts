@@ -1,6 +1,6 @@
 // ============================================================================
 // Server Data Loader: מילון_לוגיסט + מאגר_מדיה Bi-Directional Sync
-// Spreadsheet ID: 1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw
+// Server-only module: never imported into client route bundles.
 // ============================================================================
 
 import {
@@ -8,20 +8,26 @@ import {
   isMediaWithinSchedule,
   normalizeMediaUrl,
   parseTriggers,
-  resolveProductImage,
+  resolveProductImageWithMeta,
   type MediaRepoItem,
 } from "./media-repo";
-import { PRODUCTS_CATALOG, type Product } from "./products";
+import { PRODUCTS_CATALOG } from "./products";
+import { normalizeSku, type Product } from "./sku";
 
 export const SABAN_SPREADSHEET_ID = "1FsLseQrKbIj_AvlE6-dW4J12Gr88P3uaoFVBjEcUjsw";
 export const LOGIST_TAB_NAME = "מילון_לוגיסט";
 export const MEDIA_TAB_NAME = "מאגר_מדיה";
 
-const ENV_WEBHOOK = process.env.GOOGLE_SHEETS_WEBHOOK_URL;
+const ENV_WEBHOOK = process.env["GOOGLE_SHEETS_WEBHOOK_URL"];
 export const APPS_SCRIPT_ENDPOINT =
   ENV_WEBHOOK && ENV_WEBHOOK.startsWith("http")
     ? ENV_WEBHOOK
     : "https://script.google.com/macros/s/AKfycbxanu62n0on5fxgh2pkFNY-E4x4NwOm9dW6THfvOz11DIIi0kJq2YgvLgg0OAkJJneJ/exec";
+
+export function getConfiguredWhatsappNumber(): string {
+  const raw = (process.env["WHATSAPP_ORDER_NUMBER"] || "972508860896").replace(/\D/g, "");
+  return raw || "972508860896";
+}
 
 const LOGIST_GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SABAN_SPREADSHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(
   LOGIST_TAB_NAME,
@@ -61,10 +67,10 @@ function cellText(cell: GvizCell | undefined): string {
 function skuText(cell: GvizCell | undefined): string {
   if (!cell) return "";
   if (cell.f && String(cell.f).trim()) {
-    return String(cell.f).trim();
+    return normalizeSku(String(cell.f).trim());
   }
   if (cell.v === null || cell.v === undefined) return "";
-  return String(cell.v).trim();
+  return normalizeSku(String(cell.v).trim());
 }
 
 function cellNum(cell: GvizCell | undefined): number | undefined {
@@ -81,12 +87,12 @@ function mapWarehouseLabel(raw: string): {
   const s = (raw || "").trim();
   if (s.includes("1") || s.includes("התלמיד")) {
     return {
-      label: "🏟️ סניף התלמיד 6 (מחסן 1)",
+      label: "סניף התלמיד 6 (מחסן 1)",
       branchType: "hatalmid",
     };
   }
   return {
-    label: "🏭 סניף החרש 10 (מחסן 4)",
+    label: "סניף החרש 10 (מחסן 4)",
     branchType: "harash",
   };
 }
@@ -98,33 +104,33 @@ function parseSlangAndTech(raw: string): {
   coverageNote?: string;
   applicationMethod?: string;
   standard?: string;
+  dryingTime?: string;
 } {
   const text = (raw || "").trim();
   if (!text) {
     return { slangKeywords: "", techSpec: "" };
   }
 
-  // Extract first https:// or http:// URL (often wrapped in parentheses)
   const urlMatch = text.match(/https?:\/\/[^\s)>"']+/);
   const manufacturerUrl = urlMatch ? urlMatch[0].replace(/[.,;)]+$/, "") : undefined;
 
-  // Split on "| מידע טכני:" or "| מפרט:"
   const splitMatch = text.split(/\|\s*(?:מידע טכני|מפרט)\s*:/i);
   const slangKeywords = (splitMatch[0] || "").trim();
   const techRaw = splitMatch.slice(1).join(" | ").trim();
 
-  // Extract optional sub-hints for rich signage cards
   const coverageMatch = techRaw.match(/כיסוי\s*:\s*([^|]+)/i);
   const appMatch = techRaw.match(/יישום\s*:\s*([^|]+)/i);
   const stdMatch = techRaw.match(/(ת״י\s*[\d\s,/]+|תקן\s*[^\s|,]+)/i);
+  const dryMatch = techRaw.match(/(?:ייבוש|התייצבות)\s*:\s*([^|,.]+)/i);
 
   return {
     slangKeywords,
     techSpec: techRaw,
-    manufacturerUrl,
-    coverageNote: coverageMatch?.[1]?.trim(),
-    applicationMethod: appMatch?.[1]?.trim(),
-    standard: stdMatch?.[1]?.trim(),
+    ...(manufacturerUrl ? { manufacturerUrl } : {}),
+    ...(coverageMatch?.[1]?.trim() ? { coverageNote: coverageMatch[1].trim() } : {}),
+    ...(appMatch?.[1]?.trim() ? { applicationMethod: appMatch[1].trim() } : {}),
+    ...(stdMatch?.[1]?.trim() ? { standard: stdMatch[1].trim() } : {}),
+    ...(dryMatch?.[1]?.trim() ? { dryingTime: dryMatch[1].trim() } : {}),
   };
 }
 
@@ -134,6 +140,76 @@ function parseGvizJson(text: string): GvizTable | null {
   if (start === -1 || end === -1) return null;
   const parsed = JSON.parse(text.slice(start, end + 1)) as { table?: GvizTable };
   return parsed.table ?? null;
+}
+
+function buildPriceFreeProduct(params: {
+  sku: string;
+  name: string;
+  category: string;
+  unitLabel: string;
+  slangKeywords: string;
+  techSpec: string;
+  manufacturerUrl?: string;
+  coverageNote?: string;
+  applicationMethod?: string;
+  standard?: string;
+  dryingTime?: string;
+  deposit: string;
+  weightKg?: number;
+  warehouseRaw: string;
+  driver?: string;
+  mediaCode?: string;
+  rawImageUrl: string;
+  videoUrl?: string;
+  mediaItems: MediaRepoItem[];
+}): Product {
+  const wh = mapWarehouseLabel(params.warehouseRaw);
+  const validRawImg =
+    params.rawImageUrl.startsWith("http") || params.rawImageUrl.startsWith("/")
+      ? params.rawImageUrl
+      : "";
+  const imgMeta = resolveProductImageWithMeta(params.sku, validRawImg, params.mediaItems);
+  const requiresPalletDeposit =
+    params.deposit.includes("60060") ||
+    params.deposit.includes("60002") ||
+    params.deposit.includes("משטח");
+
+  return {
+    sku: params.sku,
+    name: params.name,
+    category: params.category || "כללי",
+    unitLabel: params.unitLabel || "יחידה",
+    brand: "ח. סבן",
+    slangKeywords: params.slangKeywords,
+    techSpec: params.techSpec,
+    ...(params.manufacturerUrl
+      ? { manufacturerUrl: params.manufacturerUrl, tdsUrl: params.manufacturerUrl }
+      : {}),
+    deposit: params.deposit,
+    ...(params.deposit !== "ללא" ? { palletDeposit: params.deposit } : {}),
+    requiresPalletDeposit,
+    ...(typeof params.weightKg === "number"
+      ? { unitWeightKg: params.weightKg, unitWeight: `${params.weightKg} ק״ג` }
+      : { unitWeight: "" }),
+    preferredWarehouse: wh.label,
+    warehouseLocation: wh.label,
+    branchType: wh.branchType,
+    ...(params.driver ? { driver: params.driver } : {}),
+    ...(params.mediaCode ? { mediaCode: params.mediaCode } : {}),
+    image: imgMeta.url,
+    hasRealImage: imgMeta.hasRealImage,
+    ...(params.videoUrl ? { videoUrl: params.videoUrl, mediaUrl: params.videoUrl } : {}),
+    marketingPhrase: params.slangKeywords || `${params.name} — אספקה ממחסני ח. סבן`,
+    coverageNote: params.coverageNote || params.techSpec || params.slangKeywords || params.name,
+    coveragePerUnitM2: 1,
+    applicationMethod: params.applicationMethod || "",
+    ...(params.standard ? { standard: params.standard } : {}),
+    ...(params.dryingTime ? { dryingTime: params.dryingTime } : {}),
+    substrates: [],
+    companions: [],
+    displayDuration: 25,
+    isActive: true,
+  };
 }
 
 async function fetchMediaFromGviz(): Promise<MediaRepoItem[]> {
@@ -173,8 +249,8 @@ async function fetchMediaFromGviz(): Promise<MediaRepoItem[]> {
         linkedSku,
         directUrl,
         normalizedUrl,
-        startDate,
-        endDate,
+        ...(startDate ? { startDate } : {}),
+        ...(endDate ? { endDate } : {}),
         priority,
         active,
         updatedBy,
@@ -204,57 +280,34 @@ function mapLogistRowToProduct(row: GvizRow, mediaItems: MediaRepoItem[]): Produ
   const deposit = cellText(c[5]) || cellText(c[13]) || "ללא";
   const weightKg = cellNum(c[6]);
   const rawWarehouse = cellText(c[7]) || cellText(c[12]);
-  const driver = cellText(c[8]);
+  const driver = cellText(c[8]) || undefined;
   const mediaCode = cellText(c[14]) || undefined;
   const rawImageUrl = cellText(c[15]);
   const rawVideoUrl = cellText(c[16]) || undefined;
 
-  const { slangKeywords, techSpec, manufacturerUrl, coverageNote, applicationMethod, standard } =
-    parseSlangAndTech(slangAndTechRaw);
+  const parsed = parseSlangAndTech(slangAndTechRaw);
 
-  const wh = mapWarehouseLabel(rawWarehouse);
-  const validRawImg = rawImageUrl.startsWith("http") ? rawImageUrl : "";
-  const resolvedImage = resolveProductImage(sku, validRawImg, mediaItems);
-
-  const requiresPalletDeposit =
-    deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח");
-
-  return {
+  return buildPriceFreeProduct({
     sku,
     name,
     category,
     unitLabel,
-    brand: "ח. סבן",
-    // Strictly zero prices in catalog & QR signage
-    basePrice: 0,
-    price: 0,
-    slangKeywords,
-    techSpec,
-    manufacturerUrl,
-    tdsUrl: manufacturerUrl,
+    slangKeywords: parsed.slangKeywords,
+    techSpec: parsed.techSpec,
+    ...(parsed.manufacturerUrl ? { manufacturerUrl: parsed.manufacturerUrl } : {}),
+    ...(parsed.coverageNote ? { coverageNote: parsed.coverageNote } : {}),
+    ...(parsed.applicationMethod ? { applicationMethod: parsed.applicationMethod } : {}),
+    ...(parsed.standard ? { standard: parsed.standard } : {}),
+    ...(parsed.dryingTime ? { dryingTime: parsed.dryingTime } : {}),
     deposit,
-    palletDeposit: deposit !== "ללא" ? deposit : undefined,
-    requiresPalletDeposit,
-    unitWeightKg: weightKg,
-    unitWeight: weightKg ? `${weightKg} ק״ג` : "",
-    preferredWarehouse: wh.label,
-    warehouseLocation: wh.label,
-    branchType: wh.branchType,
-    driver: driver || undefined,
-    mediaCode,
-    image: resolvedImage,
-    videoUrl: rawVideoUrl,
-    mediaUrl: rawVideoUrl,
-    marketingPhrase: slangKeywords || `${name} — אספקה ממחסני ח. סבן`,
-    coverageNote: coverageNote || techSpec || slangKeywords || name,
-    coveragePerUnitM2: 1,
-    applicationMethod: applicationMethod || "",
-    standard,
-    substrates: [],
-    companions: [],
-    displayDuration: 25,
-    isActive: true,
-  };
+    ...(typeof weightKg === "number" ? { weightKg } : {}),
+    warehouseRaw: rawWarehouse,
+    ...(driver ? { driver } : {}),
+    ...(mediaCode ? { mediaCode } : {}),
+    rawImageUrl,
+    ...(rawVideoUrl ? { videoUrl: rawVideoUrl } : {}),
+    mediaItems,
+  });
 }
 
 async function fetchProductsFromAppsScript(mediaItems: MediaRepoItem[]): Promise<Product[] | null> {
@@ -275,51 +328,42 @@ async function fetchProductsFromAppsScript(mediaItems: MediaRepoItem[]): Promise
 
     const mapped: Product[] = [];
     for (const raw of rawList) {
-      const sku = String(raw["sku"] ?? raw["מק״ט"] ?? "").trim();
+      const sku = normalizeSku(raw["sku"] ?? raw["מק״ט"] ?? "");
       const name = String(raw["name"] ?? raw["שם"] ?? "").trim();
       if (!sku || !name) continue;
 
       const slangAndTechRaw = String(raw["slangAndTech"] ?? raw["keywords"] ?? "").trim();
       const parsed = parseSlangAndTech(slangAndTechRaw);
-      const wh = mapWarehouseLabel(String(raw["warehouse"] ?? raw["preferredWarehouse"] ?? ""));
       const deposit = String(raw["deposit"] ?? raw["palletDeposit"] ?? "ללא").trim();
       const rawImage = String(raw["imageUrl"] ?? raw["image"] ?? "").trim();
       const weightKg = Number(raw["weightKg"] ?? raw["unitWeightKg"]) || undefined;
+      const driver = raw["driver"] ? String(raw["driver"]) : undefined;
+      const mediaCode = raw["mediaCode"] ? String(raw["mediaCode"]) : undefined;
+      const videoUrl = raw["videoUrl"] ? String(raw["videoUrl"]) : undefined;
 
-      mapped.push({
-        sku,
-        name,
-        category: String(raw["category"] ?? "כללי").trim(),
-        unitLabel: String(raw["unit"] ?? raw["unitLabel"] ?? "יחידה").trim(),
-        brand: "ח. סבן",
-        basePrice: 0,
-        price: 0,
-        slangKeywords: String(raw["keywords"] ?? parsed.slangKeywords ?? "").trim(),
-        techSpec: String(raw["techSpec"] ?? parsed.techSpec ?? "").trim(),
-        manufacturerUrl: parsed.manufacturerUrl,
-        tdsUrl: parsed.manufacturerUrl,
-        deposit,
-        palletDeposit: deposit !== "ללא" ? deposit : undefined,
-        requiresPalletDeposit:
-          deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח"),
-        unitWeightKg: weightKg,
-        unitWeight: weightKg ? `${weightKg} ק״ג` : "",
-        preferredWarehouse: wh.label,
-        warehouseLocation: wh.label,
-        branchType: wh.branchType,
-        driver: raw["driver"] ? String(raw["driver"]) : undefined,
-        mediaCode: raw["mediaCode"] ? String(raw["mediaCode"]) : undefined,
-        image: resolveProductImage(sku, rawImage.startsWith("http") ? rawImage : "", mediaItems),
-        marketingPhrase: parsed.slangKeywords || `${name} — אספקה ממחסני ח. סבן`,
-        coverageNote: parsed.coverageNote || parsed.techSpec || name,
-        coveragePerUnitM2: 1,
-        applicationMethod: parsed.applicationMethod || "",
-        standard: parsed.standard,
-        substrates: [],
-        companions: [],
-        displayDuration: 25,
-        isActive: true,
-      });
+      mapped.push(
+        buildPriceFreeProduct({
+          sku,
+          name,
+          category: String(raw["category"] ?? "כללי").trim(),
+          unitLabel: String(raw["unit"] ?? raw["unitLabel"] ?? "יחידה").trim(),
+          slangKeywords: String(raw["keywords"] ?? parsed.slangKeywords ?? "").trim(),
+          techSpec: String(raw["techSpec"] ?? parsed.techSpec ?? "").trim(),
+          ...(parsed.manufacturerUrl ? { manufacturerUrl: parsed.manufacturerUrl } : {}),
+          ...(parsed.coverageNote ? { coverageNote: parsed.coverageNote } : {}),
+          ...(parsed.applicationMethod ? { applicationMethod: parsed.applicationMethod } : {}),
+          ...(parsed.standard ? { standard: parsed.standard } : {}),
+          ...(parsed.dryingTime ? { dryingTime: parsed.dryingTime } : {}),
+          deposit,
+          ...(typeof weightKg === "number" ? { weightKg } : {}),
+          warehouseRaw: String(raw["warehouse"] ?? raw["preferredWarehouse"] ?? ""),
+          ...(driver ? { driver } : {}),
+          ...(mediaCode ? { mediaCode } : {}),
+          rawImageUrl: rawImage,
+          ...(videoUrl ? { videoUrl } : {}),
+          mediaItems,
+        }),
+      );
     }
 
     return mapped.length > 0 ? mapped : null;
@@ -355,10 +399,9 @@ export async function fetchSingleProductBySkuFromSheet(
   sku: string,
   mediaItems: MediaRepoItem[],
 ): Promise<Product | null> {
-  const cleanSku = String(sku || "").trim();
+  const cleanSku = normalizeSku(sku);
   if (!cleanSku) return null;
 
-  // 1. Try Apps Script ?action=product_by_sku&sku={SKU}
   try {
     const res = await fetch(
       `${APPS_SCRIPT_ENDPOINT}?action=product_by_sku&sku=${encodeURIComponent(cleanSku)}`,
@@ -373,66 +416,47 @@ export async function fetchSingleProductBySkuFromSheet(
         data.product ||
         (Array.isArray(data.products) && data.products.length > 0 ? data.products[0] : null);
       if (raw && (raw["sku"] || raw["name"])) {
-        const pSku = String(raw["sku"] ?? cleanSku).trim();
+        const pSku = normalizeSku(raw["sku"] ?? cleanSku);
         const pName = String(raw["name"] ?? "").trim();
         if (pSku && pName) {
           const slangAndTechRaw = String(raw["slangAndTech"] ?? raw["keywords"] ?? "").trim();
           const parsed = parseSlangAndTech(slangAndTechRaw);
-          const wh = mapWarehouseLabel(String(raw["warehouse"] ?? ""));
           const deposit = String(raw["deposit"] ?? "ללא").trim();
           const rawImage = String(raw["imageUrl"] ?? raw["image"] ?? "").trim();
           const weightKg = Number(raw["weightKg"]) || undefined;
-          return {
+          const driver = raw["driver"] ? String(raw["driver"]) : undefined;
+          const videoUrl = raw["videoUrl"] ? String(raw["videoUrl"]) : undefined;
+
+          return buildPriceFreeProduct({
             sku: pSku,
             name: pName,
             category: String(raw["category"] ?? "כללי").trim(),
             unitLabel: String(raw["unit"] ?? "יחידה").trim(),
-            brand: "ח. סבן",
-            basePrice: 0,
-            price: 0,
             slangKeywords: String(raw["keywords"] ?? parsed.slangKeywords ?? "").trim(),
             techSpec: String(raw["techSpec"] ?? parsed.techSpec ?? "").trim(),
-            manufacturerUrl: parsed.manufacturerUrl,
-            tdsUrl: parsed.manufacturerUrl,
+            ...(parsed.manufacturerUrl ? { manufacturerUrl: parsed.manufacturerUrl } : {}),
+            ...(parsed.coverageNote ? { coverageNote: parsed.coverageNote } : {}),
+            ...(parsed.applicationMethod ? { applicationMethod: parsed.applicationMethod } : {}),
+            ...(parsed.standard ? { standard: parsed.standard } : {}),
+            ...(parsed.dryingTime ? { dryingTime: parsed.dryingTime } : {}),
             deposit,
-            palletDeposit: deposit !== "ללא" ? deposit : undefined,
-            requiresPalletDeposit:
-              deposit.includes("60060") || deposit.includes("60002") || deposit.includes("משטח"),
-            unitWeightKg: weightKg,
-            unitWeight: weightKg ? `${weightKg} ק״ג` : "",
-            preferredWarehouse: wh.label,
-            warehouseLocation: wh.label,
-            branchType: wh.branchType,
-            driver: raw["driver"] ? String(raw["driver"]) : undefined,
-            image: resolveProductImage(
-              pSku,
-              rawImage.startsWith("http") ? rawImage : "",
-              mediaItems,
-            ),
-            marketingPhrase: parsed.slangKeywords || pName,
-            coverageNote: parsed.coverageNote || parsed.techSpec || pName,
-            coveragePerUnitM2: 1,
-            applicationMethod: parsed.applicationMethod || "",
-            standard: parsed.standard,
-            substrates: [],
-            companions: [],
-            displayDuration: 25,
-            isActive: true,
-          };
+            ...(typeof weightKg === "number" ? { weightKg } : {}),
+            warehouseRaw: String(raw["warehouse"] ?? ""),
+            ...(driver ? { driver } : {}),
+            rawImageUrl: rawImage,
+            ...(videoUrl ? { videoUrl } : {}),
+            mediaItems,
+          });
         }
       }
     }
   } catch {
-    // Fallback to cached catalog below
+    // Fallback cleanly
   }
 
   return null;
 }
 
-/**
- * Fetches ALL active products from מילון_לוגיסט and active media from מאגר_מדיה
- * (Apps Script primary -> GViz JSON fallback -> local catalog fallback)
- */
 export async function getLobbyProductsCached(): Promise<CacheEntry> {
   const now = Date.now();
   if (cache && now - cache.at < CACHE_TTL_MS && cache.products.length > 0) {
@@ -451,14 +475,40 @@ export async function getLobbyProductsCached(): Promise<CacheEntry> {
 
   if (!products || products.length === 0) {
     source = "fallback";
-    products = PRODUCTS_CATALOG.map((p) => ({
-      ...p,
-      basePrice: 0,
-      price: 0,
-      salePrice: undefined,
-      image: resolveProductImage(p.sku, p.image, media),
-      isActive: true,
-    }));
+    products = PRODUCTS_CATALOG.map((p) => {
+      const imgMeta = resolveProductImageWithMeta(p.sku, p.image, media);
+      return {
+        sku: normalizeSku(p.sku),
+        name: p.name,
+        category: String(p.category || "כללי"),
+        unitLabel: p.unitLabel,
+        brand: p.brand || "ח. סבן",
+        ...(p.description ? { description: p.description } : {}),
+        ...(p.warehouseLocation ? { warehouseLocation: p.warehouseLocation } : {}),
+        ...(p.preferredWarehouse ? { preferredWarehouse: String(p.preferredWarehouse) } : {}),
+        ...(p.branchType ? { branchType: p.branchType } : {}),
+        ...(typeof p.unitWeightKg === "number" ? { unitWeightKg: p.unitWeightKg } : {}),
+        ...(p.unitWeight ? { unitWeight: p.unitWeight } : {}),
+        ...(typeof p.requiresPalletDeposit === "boolean"
+          ? { requiresPalletDeposit: p.requiresPalletDeposit }
+          : {}),
+        ...(typeof p.palletCapacity === "number" ? { palletCapacity: p.palletCapacity } : {}),
+        ...(p.slangKeywords ? { slangKeywords: p.slangKeywords } : {}),
+        ...(p.techSpec ? { techSpec: p.techSpec } : {}),
+        ...(p.marketingPhrase ? { marketingPhrase: p.marketingPhrase } : {}),
+        ...(p.coverageNote ? { coverageNote: p.coverageNote } : {}),
+        ...(typeof p.coveragePerUnitM2 === "number"
+          ? { coveragePerUnitM2: p.coveragePerUnitM2 }
+          : {}),
+        ...(p.applicationMethod ? { applicationMethod: p.applicationMethod } : {}),
+        ...(p.standard ? { standard: p.standard } : {}),
+        ...(p.companions ? { companions: p.companions } : {}),
+        image: imgMeta.url,
+        hasRealImage: imgMeta.hasRealImage,
+        displayDuration: p.displayDuration || 25,
+        isActive: true,
+      };
+    });
   }
 
   cache = {

@@ -22,43 +22,38 @@ export interface MediaRepoItem {
 /**
  * Converts Google Drive sharing / thumbnail / open / uc links into embeddable
  * direct image URLs (`https://lh3.googleusercontent.com/d/{FILE_ID}=w1200`),
- * while keeping GitHub raw (`raw.githubusercontent.com`) and `ibb.co` links intact.
+ * while keeping local assets, GitHub raw, and ibb.co links intact.
  */
 export function normalizeMediaUrl(rawUrl: string | undefined | null): string {
   if (!rawUrl) return "";
   const url = String(rawUrl).trim();
   if (!url) return "";
 
-  if (url.includes("saban-smart-signage.vercel.app/assets/")) {
-    return url.replace(/https?:\/\/saban-smart-signage\.vercel\.app\/assets\//, "/assets/");
+  if (url.includes("/assets/")) {
+    const assetMatch = url.match(/\/assets\/[^\s"'?#]+/);
+    if (assetMatch) return assetMatch[0];
   }
 
-  // Keep local assets intact
-  if (url.startsWith("/assets/") || url.startsWith("/")) {
+  if (url.startsWith("/")) {
     return url;
   }
 
-  // Keep GitHub raw and ibb.co intact
   if (url.includes("raw.githubusercontent.com") || url.includes("ibb.co")) {
     return url;
   }
 
-  // Transform Google Drive URLs
   if (url.includes("drive.google.com")) {
-    // Pattern 1: /file/d/{FILE_ID}/...
     const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
     if (fileMatch && fileMatch[1]) {
       return `https://lh3.googleusercontent.com/d/${fileMatch[1]}=w1200`;
     }
 
-    // Pattern 2: ?id={FILE_ID} or &id={FILE_ID} (thumbnail, uc, open)
     const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
     if (idMatch && idMatch[1]) {
       return `https://lh3.googleusercontent.com/d/${idMatch[1]}=w1200`;
     }
   }
 
-  // Validate http(s) URL
   if (url.startsWith("http://") || url.startsWith("https://")) {
     return url;
   }
@@ -78,7 +73,6 @@ function parseSheetDate(raw: unknown): Date | null {
   const s = String(raw).trim();
   if (!s) return null;
 
-  // Handle Google GViz Date(YYYY,M,D) where month is 0-indexed
   const gvizMatch = s.match(/^Date\((\d+),(\d+),(\d+)/);
   if (gvizMatch) {
     const y = Number(gvizMatch[1]);
@@ -101,7 +95,6 @@ export function isMediaWithinSchedule(
   const end = parseSheetDate(item.endDate);
   if (start && now.getTime() < start.getTime()) return false;
   if (end) {
-    // Include entire endDate day
     const endOfDay = new Date(end.getTime());
     endOfDay.setHours(23, 59, 59, 999);
     if (now.getTime() > endOfDay.getTime()) return false;
@@ -117,17 +110,11 @@ export function parseTriggers(raw: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * Cross-Tab Image Resolution:
- * 1. Active matching linkedSku (מק"ט_מקושר) or mediaCode === "SKU_" + sku from מאגר_מדיה
- * 2. imageUrl from מילון_לוגיסט (normalized via normalizeMediaUrl)
- * 3. Branded fallback graphic (WELCOME_CARD or clean Saban placeholder)
- */
-export function resolveProductImage(
+export function resolveProductImageWithMeta(
   sku: string,
   catalogImageUrl: string | undefined,
   mediaItems: MediaRepoItem[],
-): string {
+): { url: string; hasRealImage: boolean } {
   const cleanSku = String(sku || "").trim();
   const activeMedia = mediaItems.filter((m) => isMediaWithinSchedule(m));
 
@@ -138,20 +125,31 @@ export function resolveProductImage(
   );
 
   if (skuMatch?.normalizedUrl) {
-    return skuMatch.normalizedUrl;
+    return { url: skuMatch.normalizedUrl, hasRealImage: true };
   }
 
   const normalizedCatalog = normalizeMediaUrl(catalogImageUrl);
-  if (normalizedCatalog) {
-    return normalizedCatalog;
+  if (normalizedCatalog && normalizedCatalog !== "/assets/product-adhesive-bag.jpg") {
+    return { url: normalizedCatalog, hasRealImage: true };
   }
 
   const welcomeFallback = activeMedia.find(
     (m) => m.mediaCode.trim().toUpperCase() === "WELCOME_CARD",
   );
   if (welcomeFallback?.normalizedUrl) {
-    return welcomeFallback.normalizedUrl;
+    return { url: welcomeFallback.normalizedUrl, hasRealImage: false };
   }
 
-  return "/assets/product-adhesive-bag.jpg";
+  return {
+    url: normalizedCatalog || "/assets/product-adhesive-bag.jpg",
+    hasRealImage: false,
+  };
+}
+
+export function resolveProductImage(
+  sku: string,
+  catalogImageUrl: string | undefined,
+  mediaItems: MediaRepoItem[],
+): string {
+  return resolveProductImageWithMeta(sku, catalogImageUrl, mediaItems).url;
 }

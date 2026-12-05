@@ -3,8 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock,
+  Droplets,
   Film,
-  Layers,
   Maximize2,
   MessageCircle,
   Minimize2,
@@ -13,19 +13,21 @@ import {
   PhoneCall,
   Play,
   QrCode,
+  Ruler,
   Search,
+  ShieldCheck,
   Smartphone,
-  Sparkles,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 
-import { NoaAvatar } from "@/components/noa/NoaAvatar";
 import { SabanLogo } from "@/components/brand/SabanLogo";
+import { NoaAvatar } from "@/components/noa/NoaAvatar";
+import { ProductMarketingSloganOverlay } from "@/components/signage/ProductMarketingSloganOverlay";
 import { Button } from "@/components/ui/button";
 import { whatsappLink } from "@/lib/counter-dispatch";
-import type { Product } from "@/lib/products";
-import type { LobbyVideoItem, VideoLibrarySettings } from "@/types/video";
+import { extractKioskMarketingPhrase, type Product } from "@/lib/sku";
+import type { VideoLibrarySettings } from "@/types/video";
 
 export const SLIDE_TRANSITION_EFFECTS = [
   {
@@ -57,6 +59,7 @@ export const SLIDE_TRANSITION_EFFECTS = [
 
 interface LobbyTvViewProps {
   mode: "tv" | "widescreen";
+  isKiosk?: boolean;
   products: Product[];
   currentIndex: number;
   isLoading: boolean;
@@ -66,6 +69,7 @@ interface LobbyTvViewProps {
   isClient: boolean;
   consecutiveProductCount: number;
   videoSettings: VideoLibrarySettings;
+  whatsappNumber?: string;
   onTogglePause: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -76,8 +80,287 @@ interface LobbyTvViewProps {
   onManualTriggerCommercial: () => void;
 }
 
+const CANONICAL_ORIGIN = "https://tv-noa-three.vercel.app";
+
+const NUMBER_UNIT_REGEX =
+  /(\d+(?:[.,]\d+)?\s*(?:מ״ר|מ"ר|ק״ג|ק"ג|ס״מ|ס"מ|מ״מ|מ"מ|ליטר|דקות|שעות|ללוח|לוחות|לוח|שקים|שק|יח׳|%))/g;
+
+function highlightNumbersAndUnits(text: string) {
+  const parts = text.split(NUMBER_UNIT_REGEX);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (NUMBER_UNIT_REGEX.test(part)) {
+      NUMBER_UNIT_REGEX.lastIndex = 0;
+      return (
+        <span key={idx} className="text-[#f59e0b] font-black">
+          {part}
+        </span>
+      );
+    }
+    NUMBER_UNIT_REGEX.lastIndex = 0;
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
+
+function useCountUpValue(targetNumber: number | null, triggerKey: string): number | null {
+  const [value, setValue] = useState<number | null>(targetNumber);
+
+  useEffect(() => {
+    if (targetNumber === null || !Number.isFinite(targetNumber) || targetNumber <= 0) {
+      setValue(targetNumber);
+      return;
+    }
+
+    let frameId = 0;
+    const durationMs = 750;
+    const start = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - start;
+      const ratio = Math.min(1, elapsed / durationMs);
+      const eased = 1 - Math.pow(1 - ratio, 3);
+      const nextVal = targetNumber * eased;
+      setValue(Number.isInteger(targetNumber) ? Math.round(nextVal) : Number(nextVal.toFixed(1)));
+      if (ratio < 1) {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    setValue(0);
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
+  }, [targetNumber, triggerKey]);
+
+  return value;
+}
+
+function parseFirstNumber(raw?: string): number | null {
+  if (!raw) return null;
+  const m = raw.match(/\d+(?:[.,]\d+)?/);
+  if (!m) return null;
+  const num = Number(m[0].replace(",", "."));
+  return Number.isFinite(num) ? num : null;
+}
+
+function Kiosk1920SlideStage({
+  currentProduct,
+  currentIndex,
+  totalProducts,
+  slideDurationSec,
+  progress,
+  selectedScreen,
+  isClient,
+  qrUrl,
+}: {
+  currentProduct: Product;
+  currentIndex: number;
+  totalProducts: number;
+  slideDurationSec: number;
+  progress: number;
+  selectedScreen: string;
+  isClient: boolean;
+  qrUrl: string;
+}) {
+  const slideKey = `${currentProduct.sku}-${currentIndex}`;
+  const marketingPhrase = useMemo(
+    () => extractKioskMarketingPhrase(currentProduct),
+    [currentProduct],
+  );
+
+  const coverageNum =
+    typeof currentProduct.coveragePerUnitM2 === "number" && currentProduct.coveragePerUnitM2 > 0
+      ? currentProduct.coveragePerUnitM2
+      : parseFirstNumber(currentProduct.coverageNote);
+  const animatedCoverage = useCountUpValue(coverageNum, slideKey);
+
+  const dryingNum = parseFirstNumber(currentProduct.dryingTime);
+  const animatedDrying = useCountUpValue(dryingNum, slideKey);
+
+  const weightNum =
+    typeof currentProduct.unitWeightKg === "number" && currentProduct.unitWeightKg > 0
+      ? currentProduct.unitWeightKg
+      : parseFirstNumber(currentProduct.unitWeight);
+  const animatedWeight = useCountUpValue(weightNum, slideKey);
+
+  const coverageDisplay =
+    animatedCoverage !== null
+      ? `${animatedCoverage} מ״ר ל${currentProduct.unitLabel}`
+      : currentProduct.coverageNote || `עבודה יעילה ל${currentProduct.unitLabel}`;
+
+  const dryingDisplay = currentProduct.dryingTime
+    ? animatedDrying !== null
+      ? currentProduct.dryingTime.replace(/\d+(?:[.,]\d+)?/, String(animatedDrying))
+      : currentProduct.dryingTime
+    : currentProduct.openTime || "ייבוש מהיר בשטח";
+
+  const weightDisplay =
+    animatedWeight !== null
+      ? `${currentProduct.unitLabel} · ${animatedWeight} ק״ג`
+      : currentProduct.unitWeight || currentProduct.unitLabel;
+
+  return (
+    <div
+      dir="rtl"
+      className="fixed inset-0 w-screen h-screen bg-[#0f172a] text-white flex flex-col justify-between overflow-hidden select-none cursor-none font-sans z-50"
+    >
+      {/* Top Linear DisplayDuration Progress Bar */}
+      <div className="w-full h-2 bg-slate-900 overflow-hidden shrink-0">
+        <div
+          className="h-full bg-gradient-to-r from-[#f59e0b] via-amber-400 to-[#047857] transition-all duration-100 ease-linear"
+          style={{ width: `${progress}%` }}
+        />
+      </div>
+
+      {/* Minimal Header Strip — Zero interactive controls */}
+      <header className="w-full px-10 py-4 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 shrink-0">
+        <SabanLogo size="md" showTagline={true} />
+
+        <div className="flex items-center gap-4">
+          <div className="rounded-2xl bg-[#047857]/20 border border-[#047857]/60 px-4 py-2 text-sm font-black text-emerald-300 flex items-center gap-2">
+            <ShieldCheck className="size-4 text-[#047857]" />
+            <span>{currentProduct.preferredWarehouse || "סניף החרש 10 (מחסן 4)"}</span>
+          </div>
+
+          <div className="font-mono text-base font-black bg-slate-950 text-[#f59e0b] border border-[#f59e0b]/40 px-4 py-2 rounded-2xl tabular-nums">
+            מק״ט {currentProduct.sku} · {currentIndex + 1} / {totalProducts}
+          </div>
+        </div>
+      </header>
+
+      {/* Main 1920x1080 Kiosk Focal Stage — Smooth 700ms crossfade + 120ms staggered children */}
+      <main
+        key={slideKey}
+        className="flex-1 px-10 py-6 grid grid-cols-12 gap-8 items-stretch min-h-0 overflow-hidden animate-in fade-in duration-700"
+      >
+        {/* Product Details & Rotating Segmented Slogans (8 Columns) */}
+        <div className="col-span-8 flex flex-col justify-between gap-5 min-h-0">
+          <div className="animate-kiosk-stagger space-y-3" style={{ animationDelay: "0ms" }}>
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="rounded-xl bg-[#f59e0b] text-[#0f172a] px-3.5 py-1 text-sm font-black">
+                {currentProduct.category}
+              </span>
+              {currentProduct.brand && (
+                <span className="rounded-xl bg-slate-800 border border-slate-700 text-slate-200 px-3.5 py-1 text-sm font-bold">
+                  {currentProduct.brand}
+                </span>
+              )}
+              <span className="rounded-xl bg-[#047857] text-white px-4 py-1 text-sm font-black">
+                זמין לאיסוף מיידי בדלפק הקבלנים
+              </span>
+            </div>
+
+            {/* Headline >= 96px on large 1920x1080 screens */}
+            <h2 className="text-5xl xl:text-[5rem] 2xl:text-[6rem] font-black text-white leading-[1.05] tracking-tight line-clamp-2">
+              {currentProduct.name}
+            </h2>
+          </div>
+
+          {/* Highlighted concise marketing phrase with Amber numeric highlights */}
+          <div className="animate-kiosk-stagger" style={{ animationDelay: "120ms" }}>
+            <p className="text-2xl xl:text-3xl font-bold text-slate-200 leading-snug mb-4">
+              {highlightNumbersAndUnits(marketingPhrase)}
+            </p>
+
+            {/* Rotating Segmented Marketing Slogan Layer (Zero buttons) */}
+            <ProductMarketingSloganOverlay product={currentProduct} variant="kiosk" />
+          </div>
+
+          {/* 3 Animated Count-Up Chips (כיסוי / זמן ייבוש / אריזה) — Zero Prices */}
+          <div
+            className="grid grid-cols-3 gap-4 animate-kiosk-stagger"
+            style={{ animationDelay: "240ms" }}
+          >
+            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
+              <span className="size-12 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Ruler className="size-6" />
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-slate-400 block">כיסוי מוערך</span>
+                <span className="text-xl font-black text-white tabular-nums truncate block">
+                  {coverageDisplay}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
+              <span className="size-12 rounded-2xl bg-[#047857]/20 border border-[#047857]/50 text-emerald-300 flex items-center justify-center shrink-0">
+                <Droplets className="size-6" />
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-slate-400 block">זמן ייבוש / עבודה</span>
+                <span className="text-xl font-black text-white tabular-nums truncate block">
+                  {dryingDisplay}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
+              <span className="size-12 rounded-2xl bg-slate-800 border border-slate-600 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Package className="size-6" />
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-slate-400 block">אריזה ומידה</span>
+                <span className="text-xl font-black text-white tabular-nums truncate block">
+                  {weightDisplay}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Dedicated Ken Burns Photo Frame + Corner QR (4 Columns) */}
+        <div
+          className="col-span-4 flex flex-col justify-between gap-5 min-h-0 animate-kiosk-stagger"
+          style={{ animationDelay: "360ms" }}
+        >
+          <div className="flex-1 rounded-3xl bg-white border-4 border-slate-800 shadow-2xl overflow-hidden flex items-center justify-center p-6 min-h-0">
+            <img
+              src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
+              alt={currentProduct.name}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.src.includes("/assets/product-adhesive-bag.jpg")) {
+                  target.src = "/assets/product-adhesive-bag.jpg";
+                }
+              }}
+              className="max-h-full max-w-full object-contain animate-kiosk-ken-burns"
+            />
+          </div>
+
+          <div className="rounded-3xl bg-slate-900/95 border border-slate-700/80 p-5 flex items-center justify-between gap-4 shrink-0">
+            <div className="space-y-1.5 text-right">
+              <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#f59e0b]">
+                <QrCode className="size-4" />
+                <span>סרוק מהמדף למפרט והזמנה</span>
+              </span>
+              <p className="text-base font-black text-white leading-tight">
+                מחשבון מ״ר + הזמנה לליקוט בדלפק
+              </p>
+              <p className="text-xs text-slate-400 font-mono">
+                {selectedScreen} · {slideDurationSec} שנ׳
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-white p-2.5 shadow-xl shrink-0">
+              {isClient ? (
+                <QRCodeSVG value={qrUrl} size={124} level="Q" includeMargin={false} />
+              ) : (
+                <div className="size-[124px] rounded-xl bg-slate-100 flex items-center justify-center">
+                  <QrCode className="size-10 text-slate-400" />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
 export function LobbyTvView({
   mode,
+  isKiosk = false,
   products,
   currentIndex,
   isLoading,
@@ -87,6 +370,7 @@ export function LobbyTvView({
   isClient,
   consecutiveProductCount,
   videoSettings,
+  whatsappNumber = "972508860896",
   onTogglePause,
   onPrev,
   onNext,
@@ -103,17 +387,15 @@ export function LobbyTvView({
     SLIDE_TRANSITION_EFFECTS[currentIndex % SLIDE_TRANSITION_EFFECTS.length]!;
 
   const qrUrl = useMemo(() => {
-    if (!currentProduct) return "";
+    if (!currentProduct) return CANONICAL_ORIGIN;
     const origin =
-      isClient && typeof window !== "undefined"
-        ? window.location.origin
-        : "https://saban-smart-signage.vercel.app";
-    return `${origin}/product/${currentProduct.sku}?source=lobby_qr&warehouse=auto&screen_id=${encodeURIComponent(
-      selectedScreen,
-    )}`;
+      isClient && typeof window !== "undefined" ? window.location.origin : CANONICAL_ORIGIN;
+    return `${origin}/product/${encodeURIComponent(
+      currentProduct.sku,
+    )}?source=lobby_qr&warehouse=auto&screen_id=${encodeURIComponent(selectedScreen)}`;
   }, [isClient, currentProduct, selectedScreen]);
 
-  // Windowed thumbnail slice (max 10 items) so 2,180+ products stay fast in DOM
+  // Windowed thumbnail slice (max 10 items) so large catalogs stay fast in DOM
   const windowedThumbs = useMemo(() => {
     if (products.length <= 10) {
       return products.map((p, idx) => ({ product: p, index: idx }));
@@ -144,57 +426,79 @@ export function LobbyTvView({
     }
   };
 
+  // Dedicated 1920x1080 Kiosk Screen Engine (kiosk=1)
+  if (mode === "widescreen" && isKiosk && currentProduct && !isLoading) {
+    return (
+      <Kiosk1920SlideStage
+        currentProduct={currentProduct}
+        currentIndex={currentIndex}
+        totalProducts={products.length}
+        slideDurationSec={slideDurationSec}
+        progress={progress}
+        selectedScreen={selectedScreen}
+        isClient={isClient}
+        qrUrl={qrUrl}
+      />
+    );
+  }
+
   if (mode === "widescreen") {
     return (
       <div
         dir="rtl"
-        className="fixed inset-0 w-screen h-screen bg-[#0B1320] text-slate-100 flex flex-col justify-between overflow-hidden select-none font-sans z-50"
+        className={`fixed inset-0 w-screen h-screen bg-[#0f172a] text-slate-100 flex flex-col justify-between overflow-hidden select-none font-sans z-50 ${
+          isKiosk ? "cursor-none" : ""
+        }`}
       >
-        <header className="w-full px-8 py-3.5 flex items-center justify-between border-b border-white/10 bg-[#0B1320]/95 backdrop-blur-md shadow-lg shrink-0">
+        <header className="w-full px-8 py-3.5 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 backdrop-blur-md shadow-lg shrink-0">
           <div className="flex items-center gap-5">
             <SabanLogo size="md" showTagline={true} />
           </div>
 
           <div className="flex items-center gap-3">
             <div className="hidden sm:flex items-center gap-2 bg-slate-900/90 border border-slate-700/80 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-300">
-              <Clock className="size-3.5 text-[#F97316]" />
+              <Clock className="size-3.5 text-[#f59e0b]" />
               <span>
                 מעברון בעוד{" "}
-                <strong className="text-[#F97316]">
+                <strong className="text-[#f59e0b]">
                   {Math.max(1, (videoSettings.videoIntervalSlides || 3) - consecutiveProductCount)}
                 </strong>{" "}
                 שקופיות
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={onOpenVideoLibrary}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white hover:text-[#F97316] bg-slate-800/80 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
-            >
-              <Film className="size-3.5 text-[#F97316]" />
-              <span>סרטונים</span>
-            </button>
+            {!isKiosk && (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenVideoLibrary}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-white hover:text-[#f59e0b] bg-slate-800/80 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
+                >
+                  <Film className="size-3.5 text-[#f59e0b]" />
+                  <span>סרטונים</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={onManualTriggerCommercial}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#F97316]/20 hover:bg-[#F97316]/30 text-[#F97316] border border-[#F97316]/40 transition-colors cursor-pointer"
-            >
-              <Play className="size-3 fill-[#F97316]" />
-              <span>מעברון עכשיו</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={onManualTriggerCommercial}
+                  className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#f59e0b]/20 hover:bg-[#f59e0b]/30 text-[#f59e0b] border border-[#f59e0b]/40 transition-colors cursor-pointer"
+                >
+                  <Play className="size-3 fill-[#f59e0b]" />
+                  <span>מעברון עכשיו</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={onExitWidescreen}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
-            >
-              <Minimize2 className="size-3.5" />
-              <span>יציאה</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={onExitWidescreen}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
+                >
+                  <Minimize2 className="size-3.5" />
+                  <span>יציאה</span>
+                </button>
+              </>
+            )}
 
-            <div className="text-left font-mono text-xs font-bold bg-black text-[#F97316] border border-[#F97316]/30 px-3 py-1.5 rounded-xl tabular-nums">
+            <div className="text-left font-mono text-xs font-bold bg-black text-[#f59e0b] border border-[#f59e0b]/30 px-3 py-1.5 rounded-xl tabular-nums">
               {products.length > 0 ? `${currentIndex + 1} / ${products.length}` : "—"}
             </div>
           </div>
@@ -202,14 +506,14 @@ export function LobbyTvView({
 
         <div className="w-full h-1.5 bg-slate-800 overflow-hidden shrink-0">
           <div
-            className="h-full bg-gradient-to-r from-[#F97316] via-amber-400 to-[#EA580C] transition-all duration-100 ease-linear"
+            className="h-full bg-gradient-to-r from-[#f59e0b] via-amber-400 to-[#047857] transition-all duration-100 ease-linear"
             style={{ width: `${progress}%` }}
           />
         </div>
 
         {(!currentProduct || isLoading) && (
-          <main className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#0B1320]">
-            <div className="size-20 rounded-3xl bg-[#F97316]/10 text-[#F97316] flex items-center justify-center animate-pulse mb-6 border border-[#F97316]/30">
+          <main className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#0f172a]">
+            <div className="size-20 rounded-3xl bg-[#f59e0b]/10 text-[#f59e0b] flex items-center justify-center animate-pulse mb-6 border border-[#f59e0b]/30">
               <Package className="size-10" />
             </div>
             <h2 className="text-2xl font-black text-white">טוען נתונים חיים ממילון לוגיסט...</h2>
@@ -219,23 +523,23 @@ export function LobbyTvView({
         {currentProduct && !isLoading && (
           <main
             key={currentProduct.sku + "-" + currentIndex}
-            className={`flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${currentTransition.className} relative bg-[#0B1320]`}
+            className={`flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${currentTransition.className} relative bg-[#0f172a]`}
           >
             <div className="col-span-8 flex flex-col justify-between rounded-3xl border border-white/10 bg-[#121B2B] p-7 shadow-2xl relative overflow-hidden text-white">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 text-xs text-slate-300">
-                  <span className="font-bold text-[#F97316]">{currentProduct.category}</span>
+                  <span className="font-bold text-[#f59e0b]">{currentProduct.category}</span>
                   <span>·</span>
                   <span>{currentProduct.preferredWarehouse}</span>
                 </div>
 
-                <span className="font-mono text-sm bg-[#F97316] text-[#0B1320] px-3 py-1 rounded-xl font-black">
+                <span className="font-mono text-sm bg-[#f59e0b] text-[#0f172a] px-3 py-1 rounded-xl font-black">
                   מק״ט: {currentProduct.sku}
                 </span>
               </div>
 
               <div className="my-auto grid grid-cols-12 gap-7 items-center py-3">
-                <div className="col-span-5 flex items-center justify-center p-6 rounded-2xl bg-white border border-white/10 shadow-2xl min-h-[280px]">
+                <div className="col-span-5 flex items-center justify-center p-6 rounded-2xl bg-white border border-white/10 shadow-2xl min-h-[280px] overflow-hidden">
                   <img
                     src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
                     alt={currentProduct.name}
@@ -246,7 +550,7 @@ export function LobbyTvView({
                         target.src = "/assets/product-adhesive-bag.jpg";
                       }
                     }}
-                    className="max-h-[260px] w-auto object-contain"
+                    className="max-h-[260px] w-auto object-contain animate-kiosk-ken-burns"
                   />
                 </div>
 
@@ -256,41 +560,31 @@ export function LobbyTvView({
                   </h2>
 
                   {currentProduct.slangKeywords && (
-                    <p className="text-sm text-slate-300 leading-relaxed">
+                    <p className="text-sm text-slate-300 leading-relaxed line-clamp-2">
                       {currentProduct.slangKeywords}
                     </p>
                   )}
 
-                  <div className="rounded-2xl bg-[#0B1320] text-white p-5 border border-white/15 space-y-1.5">
-                    <span className="text-xs font-bold text-[#F97316] block">
-                      מחיר ומבצעי קבלנים בדלפק:
-                    </span>
-                    <div className="flex items-baseline gap-3 flex-wrap">
-                      <span className="text-3xl font-black text-[#F97316]">שאל את הדלפק</span>
-                      <span className="text-sm text-slate-300">
-                        {currentProduct.unitLabel}{" "}
-                        {currentProduct.unitWeight ? `(${currentProduct.unitWeight})` : ""}
-                      </span>
-                    </div>
-                  </div>
+                  {/* Button-free Rotating Segmented Marketing Slogan Layer */}
+                  <ProductMarketingSloganOverlay product={currentProduct} variant="widescreen" />
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/10">
-                <div className="rounded-2xl bg-[#0B1320]/80 border border-white/10 p-3 text-center">
+                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
                   <span className="text-xs text-slate-400 block">יחידה ומשקל</span>
                   <span className="text-base font-black text-white tabular-nums">
                     {currentProduct.unitLabel}
                     {currentProduct.unitWeightKg ? ` · ${currentProduct.unitWeightKg} ק״ג` : ""}
                   </span>
                 </div>
-                <div className="rounded-2xl bg-[#0B1320]/80 border border-white/10 p-3 text-center">
+                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
                   <span className="text-xs text-slate-400 block">סיווג פקדון</span>
                   <span className="text-base font-black text-white truncate block">
                     {currentProduct.deposit || "ללא"}
                   </span>
                 </div>
-                <div className="rounded-2xl bg-[#0B1320]/80 border border-white/10 p-3 text-center">
+                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
                   <span className="text-xs text-slate-400 block">מחסן איסוף</span>
                   <span className="text-base font-black text-white truncate block">
                     {currentProduct.preferredWarehouse}
@@ -299,7 +593,7 @@ export function LobbyTvView({
               </div>
             </div>
 
-            <div className="col-span-4 flex flex-col justify-between rounded-3xl border border-white/10 bg-[#0B1320] p-7 text-center text-white">
+            <div className="col-span-4 flex flex-col justify-between rounded-3xl border border-white/10 bg-[#0f172a] p-7 text-center text-white">
               <div className="space-y-2">
                 <h3 className="text-2xl font-black text-white">סרוק עכשיו למפרט מלא</h3>
                 <p className="text-xs text-slate-400">
@@ -317,7 +611,7 @@ export function LobbyTvView({
                     </div>
                   )}
                 </div>
-                <span className="text-xs text-[#F97316] mt-3 font-mono font-bold">
+                <span className="text-xs text-[#f59e0b] mt-3 font-mono font-bold">
                   מק״ט {currentProduct.sku} · {selectedScreen}
                 </span>
               </div>
@@ -333,11 +627,11 @@ export function LobbyTvView({
                 <a
                   href={whatsappLink(
                     `שלום, אני מול מסך השילוט לגבי ${currentProduct.name} (מק״ט ${currentProduct.sku}).`,
-                    "972508861080",
+                    whatsappNumber,
                   )}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-3 py-1.5 rounded-xl bg-[#059669] text-white text-xs font-bold flex items-center gap-1"
+                  className="px-3 py-1.5 rounded-xl bg-[#047857] text-white text-xs font-bold flex items-center gap-1"
                 >
                   <MessageCircle className="size-3.5" />
                   <span>וואטסאפ</span>
@@ -427,23 +721,13 @@ export function LobbyTvView({
                 {currentProduct.name}
               </h2>
               {currentProduct.slangKeywords && (
-                <p className="text-sm text-slate-600 leading-relaxed line-clamp-3">
+                <p className="text-sm text-slate-600 leading-relaxed line-clamp-2">
                   {currentProduct.slangKeywords}
                 </p>
               )}
 
-              <div className="rounded-2xl bg-[#0f172a] text-white p-4 space-y-1">
-                <span className="text-xs font-bold text-[#f59e0b] block">
-                  מחיר ומבצעי קבלנים בדלפק:
-                </span>
-                <div className="flex items-baseline gap-2.5 flex-wrap">
-                  <span className="text-2xl font-black text-[#f59e0b]">שאל את הדלפק</span>
-                  <span className="text-xs text-slate-300">
-                    ל{currentProduct.unitLabel}{" "}
-                    {currentProduct.unitWeight ? `(${currentProduct.unitWeight})` : ""}
-                  </span>
-                </div>
-              </div>
+              {/* Button-free Rotating Segmented Marketing Slogan Layer */}
+              <ProductMarketingSloganOverlay product={currentProduct} variant="tv" />
             </div>
           </div>
 
@@ -479,7 +763,7 @@ export function LobbyTvView({
               </p>
               <span className="text-xs font-bold text-[#0f172a] bg-[#f59e0b] px-3 py-1 rounded-xl flex items-center gap-1 shrink-0">
                 <PhoneCall className="size-3.5" />
-                <span>שאל את הנציג</span>
+                <span>זמין בדלפק</span>
               </span>
             </div>
           )}
@@ -517,7 +801,7 @@ export function LobbyTvView({
             <Link
               to="/product/$sku"
               params={{ sku: currentProduct.sku }}
-              className="w-full h-12 rounded-2xl font-bold bg-[#059669] hover:bg-emerald-700 text-white flex items-center justify-center gap-2 transition-colors"
+              className="w-full h-12 rounded-2xl font-bold bg-[#047857] hover:bg-emerald-800 text-white flex items-center justify-center gap-2 transition-colors"
             >
               <Smartphone className="size-4" />
               <span>פתח דף שילוט מוצר (QR)</span>
@@ -547,7 +831,7 @@ export function LobbyTvView({
               className="size-10 rounded-xl"
               title={isPaused ? "הפעל רוטציה אוטומטית" : "עצור רוטציה"}
             >
-              {isPaused ? <Play className="size-4 text-[#059669]" /> : <Pause className="size-4" />}
+              {isPaused ? <Play className="size-4 text-[#047857]" /> : <Pause className="size-4" />}
             </Button>
 
             <Button
@@ -565,7 +849,6 @@ export function LobbyTvView({
             </span>
           </div>
 
-          {/* Quick Jump to SKU/Name out of all 2,180+ products */}
           <form onSubmit={handleJumpSubmit} className="flex items-center gap-2">
             <div className="relative">
               <Search className="size-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
@@ -574,7 +857,7 @@ export function LobbyTvView({
                 value={jumpQuery}
                 onChange={(e) => setJumpQuery(e.target.value)}
                 placeholder={`קפוץ למק״ט מתוך ${products.length}...`}
-                className="h-9 w-48 sm:w-60 pr-8 pl-3 rounded-xl border border-slate-200 bg-[#f8fafc] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                className="h-9 w-48 sm:w-60 pr-8 pl-3 rounded-xl border border-slate-200 bg-[#f8fafc] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#047857]"
               />
             </div>
             <button

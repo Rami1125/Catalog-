@@ -2,6 +2,8 @@
 // ח. סבן חומרי בניין (1994) בע״מ
 // מנוע צלצול מיקומי וזיהוי סניפים (Web Audio API Synthesizer + Geofencing)
 
+import { BRANCH_HARASH, BRANCH_TALMID, GEOFENCE_RADIUS_METERS } from "@/lib/branchCoords";
+
 export type BranchId = "haharash" | "hatalmid";
 
 export interface SabanBranch {
@@ -19,29 +21,28 @@ export interface SabanBranch {
 export const SABAN_BRANCHES: Record<BranchId, SabanBranch> = {
   haharash: {
     id: "haharash",
-    name: "סניף החרש (מחסן 4 - ראשי)",
-    shortName: "החרש (מחסן 4)",
+    name: BRANCH_HARASH.name,
+    shortName: BRANCH_HARASH.shortName,
     warehouseCode: "WH4",
-    address: "רחוב החרש 8, אזור התעשייה חולון",
-    phone: "03-5507000",
-    lat: 32.0163,
-    lng: 34.7865,
-    description: "מרכז אספקה לוגיסטי, מליטה, איטום, בלוקים וחומרי בניין כבדים",
+    address: BRANCH_HARASH.address,
+    phone: BRANCH_HARASH.phone,
+    lat: BRANCH_HARASH.lat,
+    lng: BRANCH_HARASH.lng,
+    description: BRANCH_HARASH.specialty,
   },
   hatalmid: {
     id: "hatalmid",
-    name: "סניף התלמיד (מחסן 1 - אולם תצוגה)",
-    shortName: "התלמיד (מחסן 1)",
+    name: BRANCH_TALMID.name,
+    shortName: BRANCH_TALMID.shortName,
     warehouseCode: "WH1",
-    address: "רחוב התלמיד 4, חולון",
-    phone: "03-5507001",
-    lat: 32.0125,
-    lng: 34.7795,
-    description: "אולם תצוגה ראשי, ריצוף, קרמיקה, כלים סניטריים וגמר",
+    address: BRANCH_TALMID.address,
+    phone: BRANCH_TALMID.phone,
+    lat: BRANCH_TALMID.lat,
+    lng: BRANCH_TALMID.lng,
+    description: BRANCH_TALMID.specialty,
   },
 };
 
-// Singleton AudioContext
 let audioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -65,17 +66,12 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-/**
- * מנגן צלצול פעמון אקוסטי טהור (ללא תלות בקבצי שמע חיצוניים)
- * @param sound 'arrival' | 'counter_ring' | 'dispatch' | 'detected'
- */
 export function playLocationChime(
   sound: "arrival" | "counter_ring" | "dispatch" | "detected" = "counter_ring",
 ) {
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  // Haptic feedback on mobile devices
   if (typeof navigator !== "undefined" && "vibrate" in navigator) {
     try {
       if (sound === "arrival" || sound === "detected") {
@@ -91,8 +87,7 @@ export function playLocationChime(
   const now = ctx.currentTime;
 
   if (sound === "counter_ring") {
-    // צלצול פעמון דלפק שירות מסורתי (פעמון פליז צלול עם הדהוד)
-    const fundamentalFreq = 1174.66; // D6
+    const fundamentalFreq = 1174.66;
     const harmonics = [
       { freq: fundamentalFreq, gain: 0.5, decay: 1.8 },
       { freq: fundamentalFreq * 1.5, gain: 0.25, decay: 1.2 },
@@ -103,73 +98,58 @@ export function playLocationChime(
     harmonics.forEach(({ freq, gain, decay }) => {
       const osc = ctx.createOscillator();
       const gainNode = ctx.createGain();
-
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, now);
-
       gainNode.gain.setValueAtTime(0, now);
       gainNode.gain.linearRampToValueAtTime(gain, now + 0.005);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, now + decay);
-
       osc.connect(gainNode);
       gainNode.connect(ctx.destination);
-
       osc.start(now);
       osc.stop(now + decay);
     });
   } else if (sound === "arrival" || sound === "detected") {
-    // צלצול כפול של זיהוי הגעה לסניף ("דינג-דונג" מודרני מסביר פנים)
     const tones = [
-      { freq: 880, start: 0, duration: 0.9 }, // A5
-      { freq: 1174.66, start: 0.22, duration: 1.2 }, // D6
-      { freq: 1479.98, start: 0.44, duration: 1.5 }, // F#6
+      { freq: 880, start: 0, duration: 0.9 },
+      { freq: 1174.66, start: 0.22, duration: 1.2 },
+      { freq: 1479.98, start: 0.44, duration: 1.5 },
     ];
 
     tones.forEach(({ freq, start, duration }) => {
       const startTime = now + start;
       const osc = ctx.createOscillator();
       const gainNode = ctx.createGain();
-
       osc.type = "triangle";
       osc.frequency.setValueAtTime(freq, startTime);
-
       gainNode.gain.setValueAtTime(0, startTime);
       gainNode.gain.linearRampToValueAtTime(0.35, startTime + 0.015);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
-
       osc.connect(gainNode);
       gainNode.connect(ctx.destination);
-
       osc.start(startTime);
       osc.stop(startTime + duration);
     });
   } else {
-    // צלצול שידור הזמנה מוצלחת לדלפק
-    const notes = [659.25, 880, 1318.5]; // E5, A5, E6
+    const notes = [659.25, 880, 1318.5];
     notes.forEach((freq, idx) => {
       const startTime = now + idx * 0.12;
       const osc = ctx.createOscillator();
       const gainNode = ctx.createGain();
-
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, startTime);
-
       gainNode.gain.setValueAtTime(0, startTime);
       gainNode.gain.linearRampToValueAtTime(0.4, startTime + 0.01);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.8);
-
       osc.connect(gainNode);
       gainNode.connect(ctx.destination);
-
       osc.start(startTime);
       osc.stop(startTime + 0.8);
     });
   }
 }
 
-// חישוב מרחק במטרים בין שתי נקודות גיאוגרפיות (Haversine Formula)
 function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371e3; // Earth radius in meters
+  const R = 6371e3;
   const φ1 = (lat1 * Math.PI) / 180;
   const φ2 = (lat2 * Math.PI) / 180;
   const Δφ = ((lat2 - lat1) * Math.PI) / 180;
@@ -192,9 +172,6 @@ export interface GeolocationResult {
   statusText: string;
 }
 
-/**
- * בודק מיקום נוכחי מול סניפי ח. סבן
- */
 export async function detectBranchProximity(): Promise<GeolocationResult> {
   if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
     return {
@@ -229,12 +206,11 @@ export async function detectBranchProximity(): Promise<GeolocationResult> {
         const nearestBranch = isHaharashNearest ? SABAN_BRANCHES.haharash : SABAN_BRANCHES.hatalmid;
         const distanceMeters = isHaharashNearest ? distHaharash : distHatalmid;
 
-        // On-site threshold: 400m
-        const isInsideBranch = distanceMeters <= 400;
+        const isInsideBranch = distanceMeters <= GEOFENCE_RADIUS_METERS;
 
         let statusText = "";
         if (isInsideBranch) {
-          statusText = `הגעת ל${nearestBranch.name}! צלצול מיקומי הופעל לדלפק 🛎️`;
+          statusText = `הגעת ל${nearestBranch.name}! צלצול מיקומי הופעל לדלפק`;
           playLocationChime("arrival");
         } else if (distanceMeters < 1000) {
           statusText = `אתה במרחק ${distanceMeters} מטר מ${nearestBranch.shortName}`;

@@ -52,7 +52,7 @@ export const SabanLogo: React.FC<SabanLogoProps> = ({
 
         {showTagline && (
           <p className="text-xs text-slate-300 font-medium mt-1 leading-snug">
-            הוד השרון • סניף החרש 4 (מגרש ראשי) | סניף התלמיד 6 (גבס וצבע)
+            הוד השרון • סניף החרש 10 (מגרש ראשי) | סניף התלמיד 6 (גבס וצבע)
           </p>
         )}
       </div>

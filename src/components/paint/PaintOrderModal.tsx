@@ -28,7 +28,6 @@ type PackageOption = {
   label: string;
   volume: string;
   approxArea: string;
-  basePrice: number;
   badge?: string;
 };
 
@@ -38,7 +37,6 @@ const PACKAGES: PackageOption[] = [
     label: "דוגמית גיוון לבדיקה",
     volume: "1 ליטר",
     approxArea: "עד 8 מ״ר",
-    basePrice: 38,
     badge: "מומלץ לבדיקת אור",
   },
   {
@@ -46,7 +44,6 @@ const PACKAGES: PackageOption[] = [
     label: "גלון חדר / סלון קטן",
     volume: "5 ליטר",
     approxArea: "כ-35-40 מ״ר (2 שכבות)",
-    basePrice: 139,
     badge: "הפופולרי ביותר",
   },
   {
@@ -54,7 +51,6 @@ const PACKAGES: PackageOption[] = [
     label: "פח פרויקטים ודירה",
     volume: "18 ליטר",
     approxArea: "כ-130-150 מ״ר (2 שכבות)",
-    basePrice: 395,
   },
 ];
 
@@ -77,15 +73,13 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
   if (!open) return null;
 
   const pkg = PACKAGES.find((p) => p.id === selectedPackage) || PACKAGES[1]!;
-  const totalPrice = pkg.basePrice * quantity;
 
   const branchName =
     selectedBranch === "talmid"
       ? "סניף התלמיד 6 (מחסן 1 - אולם צבע וגבס)"
-      : "סניף החרש 4 (מחסן 4 - מגרש ראשי)";
+      : "סניף החרש 10 (מחסן 4 - מגרש ראשי)";
 
   const branchContactName = selectedBranch === "talmid" ? "יואב" : "איציק זהבי";
-  const branchContactPhone = selectedBranch === "talmid" ? "050-7855865" : "050-4482285";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +97,6 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
         productName: `${color.brand} ${color.name} (${color.code}) - ${pkg.volume} [${selectedFinish}]`,
         quantity,
         unitLabel: "יח׳",
-        estimatedCost: totalPrice,
         note: `איסוף עצמי דלפק: ${customerName} (${customerPhone}) | ${summaryNote}`,
         source: "color_picker_click_and_collect",
       });
@@ -113,8 +106,6 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
         productName: `${color.brand} ${color.name} (${color.code}) - ${pkg.volume}`,
         quantity,
         unitLabel: "יח׳",
-        unitPrice: pkg.basePrice,
-        estimatedCost: totalPrice,
         warehouse: branchName,
         branchName,
         note: `הזמנת גיוון צבע: ${customerName} (${customerPhone}) | ${selectedFinish}`,
@@ -141,8 +132,7 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
     }
   };
 
-  const whatsappMessage = encodeURIComponent(
-    `שלום ${branchContactName} (ח. סבן), אני מעוניין בהזמנת איסוף עצמי של צבע מגוון:
+  const whatsappMessage = `שלום דלפק ח. סבן, אני מעוניין בהזמנת איסוף עצמי של צבע מגוון:
 מותג: ${color.brand}
 גוון: ${color.name} (קוד: ${color.code})
 מארז: ${pkg.volume} (${pkg.label})
@@ -150,8 +140,7 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
 גימור: ${selectedFinish}
 סניף איסוף: ${branchName}
 שם הלקוח: ${customerName || "קבלן/לקוח"}
-טלפון: ${customerPhone || "בצ'אט"}`,
-  );
+טלפון: ${customerPhone || "בצ'אט"}`;
 
   return (
     <div
@@ -213,8 +202,8 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
                     <div className="text-xs font-medium text-muted-foreground">{p.label}</div>
                     <div className="text-[10px] text-muted-foreground/80 mt-1">{p.approxArea}</div>
                   </div>
-                  <div className="text-xs font-black text-amber-600 dark:text-amber-400 mt-2 font-mono">
-                    ₪{p.basePrice}
+                  <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400 mt-2">
+                    גיוון והסדרה בדלפק
                   </div>
                 </button>
               ))}
@@ -300,7 +289,7 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-black text-foreground">סניף החרש 4</span>
+                  <span className="font-black text-foreground">סניף החרש 10</span>
                   <span className="text-[10px] text-muted-foreground">מגרש ראשי</span>
                 </div>
                 <div className="text-[11px] text-muted-foreground mt-0.5">
@@ -340,14 +329,15 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
             </div>
           </div>
 
-          {/* Total summary bar */}
+          {/* Summary bar (Price-free contractor policy) */}
           <div className="rounded-xl bg-muted/60 p-3 flex items-center justify-between border border-border">
             <div>
               <span className="text-xs text-muted-foreground font-medium block">
-                סה״כ לתשלום בדלפק:
+                סיכום בקשה לליקוט וגיוון:
               </span>
-              <span className="text-lg font-black text-foreground font-mono">₪{totalPrice}</span>
-              <span className="text-[10px] text-muted-foreground mr-1.5">(כולל מע״מ 18%)</span>
+              <span className="text-sm font-black text-foreground">
+                מפרט יועבר לדלפק להסדרת הזמנה וחיוב באיסוף
+              </span>
             </div>
             <div className="text-left text-xs font-semibold text-muted-foreground">
               <span>{quantity} מארזים</span> · <span>{pkg.volume}</span>
@@ -370,13 +360,9 @@ export const PaintOrderModal: React.FC<PaintOrderModalProps> = ({
               className="h-10 text-xs font-bold gap-1.5"
               asChild
             >
-              <a
-                href={`https://wa.me/972${branchContactPhone.replace(/\D/g, "").slice(1)}?text=${whatsappMessage}`}
-                target="_blank"
-                rel="noreferrer"
-              >
+              <a href={whatsappLink(whatsappMessage)} target="_blank" rel="noreferrer">
                 <Phone className="size-3.5 text-emerald-600" />
-                שיחה בוואטסאפ עם {branchContactName}
+                שלח הזמנה בוואטסאפ לדלפק
               </a>
             </Button>
           </div>

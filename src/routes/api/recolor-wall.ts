@@ -1,5 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
 import { GoogleGenAI } from "@google/genai";
+import { createFileRoute } from "@tanstack/react-router";
+import { unauthorizedResponse, verifyAdminRequest } from "@/lib/auth.server";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
 
 interface RecolorRequestBody {
   colorName?: string;
@@ -11,9 +13,9 @@ interface RecolorRequestBody {
 }
 
 export function buildArchitecturalVisualizerPrompt({
-  colorName = "אפור בטון עדין",
-  colorCode = "0524T",
-  hexCode = "#D6D5D0",
+  colorName = "פנינה",
+  colorCode = "0021P",
+  hexCode = "#F5F2EB",
   finishType = "סופרקריל מט+ (matte/eggshell)",
 }: {
   colorName?: string;
@@ -35,12 +37,21 @@ export const Route = createFileRoute("/api/recolor-wall")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        if (!verifyAdminRequest(request)) {
+          return unauthorizedResponse("שימוש בסימולטור AI דורש הזדהות מנהל / עמדת דלפק.");
+        }
+
+        const rl = checkRateLimit(request, "recolor-wall", 8, 60_000);
+        if (!rl.allowed) {
+          return rateLimitResponse(rl.retryAfterSec);
+        }
+
         try {
           const body = (await request.json().catch(() => ({}))) as RecolorRequestBody;
           const {
-            colorName = "אפור בטון עדין",
-            colorCode = "0524T",
-            hexCode = "#D6D5D0",
+            colorName = "פנינה",
+            colorCode = "0021P",
+            hexCode = "#F5F2EB",
             finishType = "סופרקריל מט+ (matte)",
             imageBase64,
             imageMimeType = "image/jpeg",
@@ -53,7 +64,7 @@ export const Route = createFileRoute("/api/recolor-wall")({
             finishType,
           });
 
-          const apiKey = process.env.GEMINI_API_KEY;
+          const apiKey = process.env["GEMINI_API_KEY"];
 
           if (apiKey && imageBase64) {
             try {
@@ -66,7 +77,6 @@ export const Route = createFileRoute("/api/recolor-wall")({
                 },
               });
 
-              // Remove data URI prefix if present
               const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
 
               const response = await ai.models.generateContent({
@@ -103,7 +113,6 @@ export const Route = createFileRoute("/api/recolor-wall")({
             }
           }
 
-          // Return high-precision composite instructions and structured prompt
           return Response.json({
             success: true,
             recoloredImage: null,
