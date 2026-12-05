@@ -19,6 +19,7 @@ interface FullScreenVideoPlayerProps {
   onFinished: () => void;
   onClose?: () => void;
   isManualPreview?: boolean;
+  kioskMode?: boolean;
 }
 
 export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
@@ -26,7 +27,8 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
   settings,
   onFinished,
   onClose,
-  isManualPreview = false,
+  isManualPreview: _isManualPreview = false,
+  kioskMode = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
@@ -152,7 +154,9 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
   return (
     <div
       dir="rtl"
-      className="fixed inset-0 z-50 w-screen h-screen bg-[#0B1320] text-white flex flex-col justify-between overflow-hidden select-none font-sans"
+      className={`fixed inset-0 z-50 w-screen h-screen bg-[#0B1320] text-white flex flex-col justify-between overflow-hidden select-none font-sans ${
+        kioskMode ? "cursor-none" : ""
+      }`}
     >
       {/* Background Video Stage with Ken Burns / Hardware Acceleration */}
       <div className="absolute inset-0 z-0 flex items-center justify-center bg-[#0B1320] overflow-hidden">
@@ -196,50 +200,56 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
         </div>
 
         {/* Right Action Controls */}
-        <div className="flex items-center gap-3">
-          {/* Mute/Unmute */}
-          <button
-            type="button"
-            onClick={toggleMute}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white transition-all shadow-md"
-            title={isMuted ? "הפעל סאונד" : "השתק סאונד"}
-          >
-            {isMuted ? (
-              <>
-                <VolumeX className="size-4 text-[#F97316]" />
-                <span>מושתק</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="size-4 text-emerald-400" />
-                <span>סאונד פעיל</span>
-              </>
-            )}
-          </button>
+        {kioskMode ? (
+          <div className="flex items-center gap-2 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 px-3.5 py-2 text-xs font-bold text-slate-200">
+            <span>שידור רציף 24/7 · סבן TV</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            {/* Mute/Unmute */}
+            <button
+              type="button"
+              onClick={toggleMute}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white transition-all shadow-md"
+              title={isMuted ? "הפעל סאונד" : "השתק סאונד"}
+            >
+              {isMuted ? (
+                <>
+                  <VolumeX className="size-4 text-[#F97316]" />
+                  <span>מושתק</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="size-4 text-emerald-400" />
+                  <span>סאונד פעיל</span>
+                </>
+              )}
+            </button>
 
-          {/* Pause / Play */}
-          <button
-            type="button"
-            onClick={togglePlay}
-            className="flex items-center justify-center size-9 rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white transition-all shadow-md"
-            title={isPlaying ? "השהה" : "הפעל"}
-          >
-            {isPlaying ? <Pause className="size-4" /> : <Play className="size-4 fill-white" />}
-          </button>
+            {/* Pause / Play */}
+            <button
+              type="button"
+              onClick={togglePlay}
+              className="flex items-center justify-center size-9 rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white transition-all shadow-md"
+              title={isPlaying ? "השהה" : "הפעל"}
+            >
+              {isPlaying ? <Pause className="size-4" /> : <Play className="size-4 fill-white" />}
+            </button>
 
-          {/* Skip Button: Return to Product Slides */}
-          <button
-            type="button"
-            onClick={() => {
-              if (onClose) onClose();
-              else onFinished();
-            }}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black bg-[#F97316] hover:bg-[#EA580C] text-[#0B1320] transition-transform active:scale-95 shadow-lg"
-          >
-            <span>דלג לקטלוג</span>
-            <ArrowRight className="size-3.5" />
-          </button>
-        </div>
+            {/* Skip Button: Return to Product Slides */}
+            <button
+              type="button"
+              onClick={() => {
+                if (onClose) onClose();
+                else onFinished();
+              }}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black bg-[#F97316] hover:bg-[#EA580C] text-[#0B1320] transition-transform active:scale-95 shadow-lg"
+            >
+              <span>דלג לקטלוג</span>
+              <ArrowRight className="size-3.5" />
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Center Floating Prompt (if paused) */}
@@ -277,14 +287,19 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
           </div>
 
           <div className="flex items-center gap-3 text-xs text-slate-400 font-medium">
-            <span>מקור סרטון: {isFallbackMode ? "גיבוי מקומי" : "Google Drive"}</span>
-            <button
-              type="button"
-              onClick={onFinished}
-              className="text-white hover:text-[#F97316] underline underline-offset-4 font-bold text-xs"
-            >
-              המשך עכשיו &larr;
-            </button>
+            <span>
+              מקור סרטון:{" "}
+              {video.sourceType === "drive" && !isFallbackMode ? "Google Drive" : "מדיה מקומית"}
+            </span>
+            {!kioskMode && (
+              <button
+                type="button"
+                onClick={onFinished}
+                className="text-white hover:text-[#F97316] underline underline-offset-4 font-bold text-xs"
+              >
+                המשך עכשיו &larr;
+              </button>
+            )}
           </div>
         </div>
 

@@ -2,12 +2,15 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Clock,
+  Copy,
   Droplets,
   Film,
   Maximize2,
   MessageCircle,
   Minimize2,
+  MonitorPlay,
   Package,
   Pause,
   PhoneCall,
@@ -212,16 +215,16 @@ function Kiosk1920SlideStage({
       </div>
 
       {/* Minimal Header Strip — Zero interactive controls */}
-      <header className="w-full px-10 py-4 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 shrink-0">
+      <header className="w-full px-6 lg:px-10 py-3 lg:py-4 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 shrink-0">
         <SabanLogo size="md" showTagline={true} />
 
         <div className="flex items-center gap-4">
-          <div className="rounded-2xl bg-[#047857]/20 border border-[#047857]/60 px-4 py-2 text-sm font-black text-emerald-300 flex items-center gap-2">
+          <div className="rounded-2xl bg-[#047857]/20 border border-[#047857]/60 px-4 py-2 text-xs lg:text-sm font-black text-emerald-300 flex items-center gap-2">
             <ShieldCheck className="size-4 text-[#047857]" />
             <span>{currentProduct.preferredWarehouse || "סניף החרש 10 (מחסן 4)"}</span>
           </div>
 
-          <div className="font-mono text-base font-black bg-slate-950 text-[#f59e0b] border border-[#f59e0b]/40 px-4 py-2 rounded-2xl tabular-nums">
+          <div className="font-mono text-sm lg:text-base font-black bg-slate-950 text-[#f59e0b] border border-[#f59e0b]/40 px-4 py-2 rounded-2xl tabular-nums">
             מק״ט {currentProduct.sku} · {currentIndex + 1} / {totalProducts}
           </div>
         </div>
@@ -230,34 +233,37 @@ function Kiosk1920SlideStage({
       {/* Main 1920x1080 Kiosk Focal Stage — Smooth 700ms crossfade + 120ms staggered children */}
       <main
         key={slideKey}
-        className="flex-1 px-10 py-6 grid grid-cols-12 gap-8 items-stretch min-h-0 overflow-hidden animate-in fade-in duration-700"
+        className="flex-1 px-6 lg:px-10 py-4 lg:py-6 grid grid-cols-12 gap-5 lg:gap-8 items-stretch min-h-0 overflow-hidden animate-in fade-in duration-700"
       >
         {/* Product Details & Rotating Segmented Slogans (8 Columns) */}
-        <div className="col-span-8 flex flex-col justify-between gap-5 min-h-0">
-          <div className="animate-kiosk-stagger space-y-3" style={{ animationDelay: "0ms" }}>
+        <div className="col-span-8 flex flex-col justify-between gap-3 lg:gap-5 min-h-0">
+          <div
+            className="animate-kiosk-stagger space-y-2.5 lg:space-y-3"
+            style={{ animationDelay: "0ms" }}
+          >
             <div className="flex items-center gap-3 flex-wrap">
-              <span className="rounded-xl bg-[#f59e0b] text-[#0f172a] px-3.5 py-1 text-sm font-black">
+              <span className="rounded-xl bg-[#f59e0b] text-[#0f172a] px-3.5 py-1 text-xs lg:text-sm font-black">
                 {currentProduct.category}
               </span>
               {currentProduct.brand && (
-                <span className="rounded-xl bg-slate-800 border border-slate-700 text-slate-200 px-3.5 py-1 text-sm font-bold">
+                <span className="rounded-xl bg-slate-800 border border-slate-700 text-slate-200 px-3.5 py-1 text-xs lg:text-sm font-bold">
                   {currentProduct.brand}
                 </span>
               )}
-              <span className="rounded-xl bg-[#047857] text-white px-4 py-1 text-sm font-black">
+              <span className="rounded-xl bg-[#047857] text-white px-4 py-1 text-xs lg:text-sm font-black">
                 זמין לאיסוף מיידי בדלפק הקבלנים
               </span>
             </div>
 
-            {/* Headline >= 96px on large 1920x1080 screens */}
-            <h2 className="text-5xl xl:text-[5rem] 2xl:text-[6rem] font-black text-white leading-[1.05] tracking-tight line-clamp-2">
+            {/* Headline scaled for 16:9 widescreen displays (1280x720 up to 1920x1080 / 4K) */}
+            <h2 className="text-4xl lg:text-5xl xl:text-[4.5rem] 2xl:text-[5.5rem] font-black text-white leading-[1.06] tracking-tight line-clamp-2">
               {currentProduct.name}
             </h2>
           </div>
 
           {/* Highlighted concise marketing phrase with Amber numeric highlights */}
-          <div className="animate-kiosk-stagger" style={{ animationDelay: "120ms" }}>
-            <p className="text-2xl xl:text-3xl font-bold text-slate-200 leading-snug mb-4">
+          <div className="animate-kiosk-stagger min-h-0" style={{ animationDelay: "120ms" }}>
+            <p className="text-xl lg:text-2xl xl:text-3xl font-bold text-slate-200 leading-snug mb-3 lg:mb-4 line-clamp-2">
               {highlightNumbersAndUnits(marketingPhrase)}
             </p>
 
@@ -381,6 +387,7 @@ export function LobbyTvView({
   onManualTriggerCommercial,
 }: LobbyTvViewProps) {
   const [jumpQuery, setJumpQuery] = useState("");
+  const [copiedMagicLink, setCopiedMagicLink] = useState(false);
   const currentProduct = products[currentIndex] ?? products[0];
   const slideDurationSec = currentProduct?.displayDuration || 25;
   const currentTransition =
@@ -683,7 +690,39 @@ export function LobbyTvView({
               <span>{currentProduct.preferredWarehouse}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Link
+                to="/monitorsanywhere"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-[#f59e0b] px-3 py-1.5 text-xs font-bold transition-colors"
+                title="פתח מסך שילוט 24/7 להטמעה ב-MonitorsAnywhere"
+              >
+                <MonitorPlay className="size-3.5" />
+                <span>MonitorsAnywhere 24/7</span>
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  const magicUrl = `${CANONICAL_ORIGIN}/monitorsanywhere`;
+                  void navigator.clipboard?.writeText(magicUrl).then(() => {
+                    setCopiedMagicLink(true);
+                    setTimeout(() => setCopiedMagicLink(false), 2000);
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#047857] border border-emerald-200 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                title="העתק לינק קסם להטמעה ב-MonitorsAnywhere"
+              >
+                {copiedMagicLink ? (
+                  <>
+                    <Check className="size-3.5" />
+                    <span>הלינק הועתק</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" />
+                    <span>העתק לינק קסם</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={onOpenWidescreen}

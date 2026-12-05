@@ -461,6 +461,7 @@ export function Index() {
             settings={videoSettings}
             onFinished={handleCommercialFinished}
             onClose={handleCommercialFinished}
+            kioskMode={isKiosk}
           />
         )}
         {!isKiosk && (

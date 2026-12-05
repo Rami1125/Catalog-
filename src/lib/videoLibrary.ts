@@ -26,7 +26,7 @@ export const DEFAULT_LOBBY_VIDEOS: LobbyVideoItem[] = [
     subtitle: "מרצדס מנוף 615-41-002 ואיסוזו פלטה 651-51-701 — ח. סבן (1994) בע״מ",
     category: "תדמית ומיתוג",
     videoSrc: "/videos/saban-builders.mp4",
-    posterSrc: "/videos/saban-builders.jpg",
+    posterSrc: "/saban-builders.jpg",
     durationSec: 12,
     branch: "סניף החרש 4 - מגרש ראשי",
     enabled: true,
