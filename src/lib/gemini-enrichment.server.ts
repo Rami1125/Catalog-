@@ -29,12 +29,25 @@ export type {
   ValidatedComplementaryProduct,
 };
 
-function getGeminiApiKey(): string {
-  return (
-    process.env["GEMINI_API_KEYS"] ||
-    process.env["GOOGLE_GENERATIVE_AI_API_KEY"] ||
-    ""
-  ).trim();
+function getGeminiApiKeys(): string[] {
+  const candidates = [
+    process.env["GEMINI_API_KEY"],
+    process.env["GEMINI_API_KEYS"],
+    process.env["GOOGLE_GENERATIVE_AI_API_KEY"],
+  ];
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    if (!raw) continue;
+    for (const part of raw.split(/[\s,;]+/)) {
+      const cleaned = part.trim();
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        keys.push(cleaned);
+      }
+    }
+  }
+  return keys;
 }
 
 export function buildCatalogIndexText(catalog: Product[]): string {
@@ -172,9 +185,9 @@ export async function runFiveStepProductEnrichment(params: {
   product: Product;
   catalog: Product[];
 }): Promise<ProductFiveStepEnrichment> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    throw new Error("מפתח GEMINI_API_KEY חסר בהגדרות השרת.");
+  const apiKeys = getGeminiApiKeys();
+  if (apiKeys.length === 0) {
+    throw new Error("מפתח GEMINI_API_KEY (או GOOGLE_GENERATIVE_AI_API_KEY) חסר בהגדרות השרת.");
   }
 
   const { product, catalog } = params;
@@ -245,23 +258,43 @@ ${catalogIndex}
 2. weightKg חייב להיות מספר חיובי מדויק ליחידה בודדת (${product.unitLabel}) ולא למשטח שלם (אלא אם היחידה היא משטח/בלה).
 3. אל תכלול מחירים או סכומי כסף בשום שדה.`;
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-
   const modelUsed = "gemini-4-hydrogen";
-  const response = await ai.models.generateContent({
-    model: modelUsed,
-    contents: prompt,
-    config: {
-      tools: [{ googleSearch: {} }],
-    },
-  });
+  let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null = null;
+  let lastError: unknown = null;
+
+  for (const apiKey of apiKeys) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+      response = await ai.models.generateContent({
+        model: modelUsed,
+        contents: prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+        },
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("429") || msg.toLowerCase().includes("quota")) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (!response) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("כל מפתחות ה-API החזירו שגיאה זמנית (429).");
+  }
 
   const rawText = response.text || "";
   if (!rawText.trim()) {

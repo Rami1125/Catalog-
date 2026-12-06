@@ -3,7 +3,7 @@
 // Version: 4.0.0
 // ============================================================================
 
-const STATIC_CACHE = "saban-static-v4.0.0";
+const STATIC_CACHE = "saban-static-v4.0.1";
 const STATIC_ASSETS = [
   "/manifest.webmanifest",
   "/offline.html",
@@ -15,6 +15,13 @@ const STATIC_ASSETS = [
   "/favicon.ico",
 ];
 
+// Register synchronous message listener at initial worker script evaluation
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
 // OneSignal Web Push SDK
 try {
   importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
@@ -24,9 +31,9 @@ try {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(STATIC_CACHE).then((cache) =>
-      Promise.allSettled(STATIC_ASSETS.map((url) => cache.add(url)))
-    )
+    caches
+      .open(STATIC_CACHE)
+      .then((cache) => Promise.allSettled(STATIC_ASSETS.map((url) => cache.add(url)))),
   );
   self.skipWaiting();
 });
@@ -38,16 +45,17 @@ self.addEventListener("activate", (event) => {
         keys.map((key) => {
           if (key !== STATIC_CACHE) return caches.delete(key);
           return Promise.resolve(false);
-        })
-      )
-    )
+        }),
+      ),
+    ),
   );
   self.clients.claim();
 });
 
 function isLiveApiRequest(url) {
   if (url.pathname.startsWith("/api/")) return true;
-  if (url.hostname === "script.google.com" || url.hostname === "script.googleusercontent.com") return true;
+  if (url.hostname === "script.google.com" || url.hostname === "script.googleusercontent.com")
+    return true;
   if (url.hostname === "docs.google.com" && url.pathname.includes("/gviz/")) return true;
   return false;
 }
@@ -67,7 +75,7 @@ self.addEventListener("fetch", (event) => {
       fetch(request).catch(async () => {
         const cachedOffline = await caches.match("/offline.html");
         return cachedOffline || Response.error();
-      })
+      }),
     );
     return;
   }
@@ -84,10 +92,10 @@ self.addEventListener("fetch", (event) => {
             }
             return response;
           })
-          .catch(() => cached);
+          .catch(() => cached || new Response("", { status: 504 }));
 
         return cached || networkPromise;
-      })
+      }),
     );
   }
 });
@@ -122,6 +130,6 @@ self.addEventListener("notificationclick", (event) => {
       }
       if (clients.openWindow) return clients.openWindow("/?source=pwa");
       return undefined;
-    })
+    }),
   );
 });

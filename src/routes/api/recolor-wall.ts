@@ -64,7 +64,12 @@ export const Route = createFileRoute("/api/recolor-wall")({
             finishType,
           });
 
-          const apiKey = process.env["GEMINI_API_KEY"];
+          const apiKey = (
+            process.env["GEMINI_API_KEY"] ||
+            process.env["GEMINI_API_KEYS"]?.split(/[\s,;]+/)[0] ||
+            process.env["GOOGLE_GENERATIVE_AI_API_KEY"] ||
+            ""
+          ).trim();
 
           if (apiKey && imageBase64) {
             try {
