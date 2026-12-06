@@ -337,13 +337,63 @@ export function buildNoaAiPreviewData(product: Product, catalog: Product[]): Noa
   };
 }
 
+export function getCategoryFocusDirective(
+  categoryName?: string,
+  focusedGap?: GapType | "all",
+): string {
+  const cat = (categoryName || "").trim();
+  let catNote =
+    'אמת מול דפי יצרן רשמיים ותקנים ישראליים (ת"י / EN). שלב מילות סלנג לקבלנים ומונחים בערבית.';
+
+  if (/איטום|זיפות|יריעות/i.test(cat)) {
+    catNote =
+      'מיקוד איטום: בדוק תקן ת"י 4518 / EN 1504 / EN 14891, יצרנים (סיקה, פזקר, ביטום, כרמית, וינקלר), חובת פריימר/סופר-יסוד, רשת אינטרגלס בפינות ורולקות, עובי שכבה וצריכה לק"ג/מ"ר.';
+  } else if (/דבק|קרמיקה|ריצוף/i.test(cat)) {
+    catNote =
+      'מיקוד דבקים וריצוף: בדוק תקן ת"י 4004 / EN 12004 (סיווג C1 / C2TE / S1 / S2), גודל אריח מותר, שיני מלג׳ (6/8/10 מ"מ), זמן פתיחה (Open Time), ודרישת רובה וספייסרים משלימים.';
+  } else if (/גבס|תקרה|מחיצות|פרופיל/i.test(cat)) {
+    catNote =
+      'מיקוד מערכות גבס: בדוק תקן ת"י 1490 / EN 520, מידות לוח מדויקות (לרוב 3.12 מ"ר ללוח 1.20×2.60), משקל לוח/שק, פרופילים תואמים (מסלול/ניצב 50/70/100), ברגי פח/גבס (25 מ"מ), סרט שריון ושפכטל.';
+  } else if (/מלט|טיט|בטון|טיח|מליטה|אגרגט|חול|סומסום/i.test(cat)) {
+    catNote =
+      'מיקוד מליטה, מלט ואגרגטים: בדוק תקן ת"י 1 / ת"י 1920, חוזק (CEM II 42.5N / B30), חובת הרבצה צמנטית או פריימר בטונקונטקט על בטון, פיקדון בלה (מק"ט 60002) או פיקדון משטח עץ סבן (מק"ט 60060).';
+  } else if (/צבע|שפכטל|שליכט/i.test(cat)) {
+    catNote =
+      'מיקוד צבע וגמר: בדוק יצרנים (טמבור, נירלט), תקן ת"י 1945, יחס דילול במים/טרפנטין, כושר כיסוי למ"ר לשתי שכבות, זמן המתנה בין שכבות ופריימר יסוד מקשר נדרש.';
+  } else if (/בלוק|ברזל|שלד/i.test(cat)) {
+    catNote =
+      'מיקוד שלד ובלוקים: בדוק תקן ת"י 268 / ת"י 5, מידות מדויקות בס"מ, משקל יחידה וכמות יחידות במשטח, אזהרת מנוף מעל 5 טון (חכמת) ופקדון משטח עץ סבן (מק"ט 60060).';
+  }
+
+  const gapNoteMap: Record<GapType, string> = {
+    weight:
+      'דגש חובה בשאילתה זו: איתור משקל יחידה מדויק בק"ג (weightKg) לכל יחידת מכירה לצורך חישוב רף 5 טון (פלטה עלי עד 5,000 ק"ג / מנוף חכמת מעל 5,000 ק"ג).',
+    application:
+      "דגש חובה בשאילתה זו: פירוט שיטת יישום, הכנת תשתית, חובה_לפני, יחס דילול/מים ואזהרות אי-תאימות קריטיות.",
+    slang:
+      "דגש חובה בשאילתה זו: הרחבת סלנג קבלנים בשטח בעברית ומונחי חיפוש מדויקים בערבית (اسمنت, طينة, غراء, جبس, روبة, عزل, دهان) לזיהוי מיידי בצ׳אט נועה AI.",
+    image:
+      "דגש חובה בשאילתה זו: איתור קישור ישיר לתמונת מוצר רשמית של היצרן (imageUrl) מאתר היצרן או מפיץ מורשה.",
+    video: "דגש חובה בשאילתה זו: איתור קישור לסרטון הדרכת יישום רשמי של היצרן (videoUrl).",
+    spec: 'דגש חובה בשאילתה זו: מפרט טכני מלא הכולל תקן ישראלי (ת"י), דרגת חוזק, כושר כיסוי למ"ר, עובי יישום ויחס ערבוב.',
+  };
+
+  if (focusedGap && focusedGap !== "all") {
+    return `${catNote}\n${gapNoteMap[focusedGap]}`;
+  }
+  return catNote;
+}
+
 export function buildExternalSearchPrompt(params: {
   targetProducts: Product[];
   catalog: Product[];
   targetFields: GapType[];
   customInstructions: string;
+  categoryName?: string;
+  focusedGap?: GapType | "all";
 }): string {
-  const { targetProducts, catalog, targetFields, customInstructions } = params;
+  const { targetProducts, catalog, targetFields, customInstructions, categoryName, focusedGap } =
+    params;
 
   const fieldLabelMap: Record<GapType, string> = {
     weight: 'משקל יחידה מדויק בק"ג (ליחידת המכירה המצוינת)',
@@ -360,26 +410,38 @@ export function buildExternalSearchPrompt(params: {
     .map((p, idx) => {
       const m = computeProductMetrics(p, catalog);
       const missingText = m.missingGaps.length > 0 ? m.missingGaps.join(", ") : "שיפור והשלמת דיוק";
-      return `${idx + 1}. מק"ט: ${p.sku} | שם: ${p.name} | קטגוריה: ${p.category} | יחידה: ${p.unitLabel} | משקל נוכחי: ${p.unitWeightKg ?? 0} ק"ג | חוסרים: ${missingText}`;
+      return `${idx + 1}. מק"ט: ${p.sku} | שם: ${p.name} | קטגוריה: ${p.category} | יחידה: ${p.unitLabel} | משקל נוכחי: ${p.unitWeightKg ?? 0} ק"ג | מדד נוכחי: ${m.score}% | חוסרים: ${missingText}`;
     })
     .join("\n");
 
-  // Provide curated catalog reference of real SKUs for accurate complementary matching
   const compKeywordRe =
     /פריימר|יסוד|בונד|לטקס|sbr|רשת|ספייסר|רובה|איטום|דבק|מלט|טיח|בורג|מסלול|ניצב|סרט|בלה|משטח|פקדון|שפכטל|פיבר|מקשר|סיקה/i;
   const catalogRef = catalog
-    .filter((p) => p.sku && p.name && compKeywordRe.test(`${p.name} ${p.category}`))
-    .slice(0, 75)
+    .filter(
+      (p) =>
+        p.sku &&
+        p.name &&
+        (compKeywordRe.test(`${p.name} ${p.category}`) ||
+          (categoryName && categoryName !== "הכל" && p.category === categoryName)),
+    )
+    .slice(0, 80)
     .map((p) => `${p.sku} = ${p.name}`)
     .join(" | ");
 
+  const categoryDirective = getCategoryFocusDirective(categoryName, focusedGap);
+  const scopeLabel =
+    categoryName && categoryName !== "הכל" ? `קטגוריה: ${categoryName}` : "כל הקטלוג";
+
   return `אתה מומחה חומרי בניין ותקנים ישראליים עבור "ח. סבן חומרי בניין (1994) בע״מ".
-בצע מחקר רשת/מסמכי יצרן (סיקה, תרמוקיר, כרמית מיסטר פיקס, טמבור, נירלט, קנאוף, נשר, איטונג) עבור ${targetProducts.length} הפריטים הבאים מתוך טאב "מילון_לוגיסט":
+בצע מחקר רשת ואימות דפי יצרן (סיקה, תרמוקיר, כרמית מיסטר פיקס, טמבור, נירלט, קנאוף, נשר, איטונג) עבור ${targetProducts.length} פריטים מתוך טאב "מילון_לוגיסט" (${scopeLabel}).
+
+### הנחיה מקצועית ממוקדת לקטגוריה ולנתון החסר:
+${categoryDirective}
 
 ### שדות נדרשים להשלמה:
 ${selectedFieldLabels}
 
-### הנחיות מותאמות:
+### הנחיות עבודה נוספות:
 ${customInstructions.trim() || 'אמת כל נתון מול דפי יצרן ותקנים ישראליים (ת"י). אין לכלול מחירים בשום שדה. ציין כלל 5 טון: עד 5,000 ק"ג משאית פלטה (עלי), מעל 5,000 ק"ג משאית מנוף (חכמת).'}
 
 ### כלל ברזל למק״טים משלימים:

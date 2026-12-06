@@ -1,11 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  ArrowDownLeft,
   ArrowRight,
   BarChart3,
   BookOpenCheck,
+  Check,
   CheckCircle2,
   CheckSquare,
+  Copy,
   ExternalLink,
   FileSearch,
   Filter,
@@ -29,6 +32,7 @@ import { toast } from "sonner";
 import { ExternalPromptAndPastePanel } from "@/components/admin/ExternalPromptAndPastePanel";
 import { NoaAiPreviewCard } from "@/components/admin/NoaAiPreviewCard";
 import {
+  buildExternalSearchPrompt,
   computeCategoryMetrics,
   computeProductMetrics,
   SABAN_CATALOG_CACHE_KEY,
@@ -102,7 +106,9 @@ export function KnowledgeEnrichmentWorkspace({
     currentSku: string;
   }>({ running: false, completed: 0, total: 0, currentSku: "" });
   const batchAbortRef = useRef<boolean>(false);
+  const commandSectionRef = useRef<HTMLDivElement | null>(null);
   const [savingAll, setSavingAll] = useState<boolean>(false);
+  const [copiedCategoryName, setCopiedCategoryName] = useState<string | null>(null);
 
   useEffect(() => {
     persistCatalogCache(products, dataSource);
@@ -203,6 +209,97 @@ export function KnowledgeEnrichmentWorkspace({
     setCheckedSkus(nextMap);
     toast.success(`סומנו ${chosen.length} פריטים חסרים מהסינון הנוכחי.`);
   };
+
+  const scrollToCommandBlock = useCallback(() => {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame(() => {
+      commandSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }, []);
+
+  const copyCommandForSelection = useCallback(
+    async (categoryName: string, targetGap: QuickGapFilter, silentFallback = false) => {
+      const normalizedGap: GapType | "all" =
+        targetGap !== "all" && targetGap !== "ready_to_save" ? targetGap : "all";
+
+      const matchingProducts = products.filter((p) => {
+        if (categoryName !== "הכל" && (p.category || "כללי").trim() !== categoryName) {
+          return false;
+        }
+        const m = productMetricsMap.get(p.sku);
+        if (normalizedGap !== "all") {
+          return Boolean(m?.missingGaps.includes(normalizedGap));
+        }
+        return !m || m.score < 90 || m.missingGaps.length > 0;
+      });
+
+      const targetSlice = (
+        matchingProducts.length > 0
+          ? matchingProducts
+          : products.filter(
+              (p) => categoryName === "הכל" || (p.category || "כללי").trim() === categoryName,
+            )
+      ).slice(0, 20);
+
+      const prioritizedFields: GapType[] =
+        normalizedGap !== "all"
+          ? [
+              normalizedGap,
+              ...(["weight", "application", "slang", "spec", "image", "video"] as GapType[]).filter(
+                (f) => f !== normalizedGap,
+              ),
+            ]
+          : ["weight", "application", "slang", "spec", "image", "video"];
+
+      const prompt = buildExternalSearchPrompt({
+        targetProducts: targetSlice,
+        catalog: products,
+        targetFields: prioritizedFields,
+        customInstructions:
+          'אמת מול דפי יצרן (סיקה, תרמוקיר, כרמית, טמבור, נירלט, קנאוף, נשר) ותקנים ישראליים (ת"י). אל תכלול מחירים. ציין כלל 5 טון (עד 5 טון משאית פלטה עלי, מעל 5 טון משאית מנוף חכמת) והתאם מוצרים משלימים אך ורק למק״טים הקיימים במילון_לוגסטי.',
+        categoryName,
+        focusedGap: normalizedGap,
+      });
+
+      try {
+        await navigator.clipboard.writeText(prompt);
+        setCopiedCategoryName(categoryName);
+        setTimeout(
+          () => setCopiedCategoryName((prev) => (prev === categoryName ? null : prev)),
+          2400,
+        );
+        toast.success(`פקודת חיפוש מקצועית עבור "${categoryName}" עודכנה והועתקה ללוח!`);
+      } catch {
+        if (!silentFallback) {
+          toast.error("לא ניתן להעתיק אוטומטית — לחץ על כפתור ההעתקה בבלוק הפקודה למטה.");
+        }
+      }
+    },
+    [products, productMetricsMap],
+  );
+
+  const selectCategoryAndUpdateCommand = useCallback(
+    (categoryName: string, shouldCopy = true) => {
+      setSelectedCategory(categoryName);
+      setActiveTab("external");
+      if (shouldCopy) {
+        void copyCommandForSelection(categoryName, gapFilter, true);
+      }
+    },
+    [copyCommandForSelection, gapFilter],
+  );
+
+  const navigateToMissingGap = useCallback(
+    (gap: QuickGapFilter, shouldScroll = true) => {
+      setGapFilter(gap);
+      setActiveTab("external");
+      void copyCommandForSelection(selectedCategory, gap, true);
+      if (shouldScroll) {
+        scrollToCommandBlock();
+      }
+    },
+    [copyCommandForSelection, scrollToCommandBlock, selectedCategory],
+  );
 
   // Unified real-time write-back to מילון_לוגסטי + instant metrics & SABAN_CATALOG_DATA_V1 update
   const saveDirectToSheet = useCallback(
@@ -520,87 +617,172 @@ export function KnowledgeEnrichmentWorkspace({
       </header>
 
       <main className="mx-auto w-full max-w-7xl px-4 py-5 space-y-5 flex-1">
-        {/* 1. Real-Time Product & Category Metrics Banner */}
-        <section className="grid grid-cols-2 sm:grid-cols-6 gap-3">
-          <div className="rounded-2xl bg-[#0f172a] text-white p-3.5">
+        {/* 1. Real-Time Product & Category Metrics Banner (Interactive Metric Cells) */}
+        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("all", true)}
+            className="text-right rounded-2xl bg-[#0f172a] hover:bg-slate-900 text-white p-3.5 transition-all cursor-pointer border border-slate-800"
+          >
             <span className="text-[11px] font-bold text-slate-300 block">
-              מדד מקצועיות ממוצע ({activeCategoryStats.category})
+              מדד מקצועיות ({activeCategoryStats.category})
             </span>
             <strong className="text-2xl font-black text-[#f59e0b] tabular-nums block mt-0.5">
               {activeCategoryStats.avgScore}%
             </strong>
-          </div>
+            <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-1">
+              <span>{activeCategoryStats.totalSkus.toLocaleString()} מק״טים</span>
+              <ArrowDownLeft className="size-3 text-[#f59e0b]" />
+            </span>
+          </button>
 
-          <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("all", true)}
+            className="text-right rounded-2xl bg-white hover:border-[#047857] border border-slate-200 p-3.5 transition-all cursor-pointer"
+          >
             <span className="text-[11px] font-bold text-emerald-700 block">מדד הצלחת העשרה</span>
             <strong className="text-2xl font-black text-[#047857] tabular-nums block mt-0.5">
               {activeCategoryStats.enrichmentSuccessRate}%
             </strong>
-            <span className="text-[10px] text-slate-500">
-              {activeCategoryStats.enrichedSuccessCount} / {activeCategoryStats.totalSkus} תקינים
+            <span className="text-[10px] text-slate-500 block mt-1">
+              {activeCategoryStats.enrichedSuccessCount} / {activeCategoryStats.totalSkus} מאומתים
             </span>
-          </div>
+          </button>
 
-          <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
-            <span className="text-[11px] font-bold text-amber-700 block">חסר משקל (0 ק״ג)</span>
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("weight", true)}
+            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
+              gapFilter === "weight"
+                ? "bg-amber-50 border-amber-500 ring-2 ring-amber-400/30"
+                : "bg-white border-slate-200 hover:border-amber-400"
+            }`}
+          >
+            <span className="text-[11px] font-bold text-amber-700 flex items-center justify-between gap-1">
+              <span>חסר משקל (0 ק״ג)</span>
+              <ArrowDownLeft className="size-3" />
+            </span>
             <strong className="text-xl font-black text-amber-600 tabular-nums block mt-0.5">
               {activeCategoryStats.missingWeight.toLocaleString()}
             </strong>
-          </div>
+            <span className="text-[10px] text-slate-500">לחץ לניווט ופקודת משקל</span>
+          </button>
 
-          <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
-            <span className="text-[11px] font-bold text-rose-700 block">חסר יישום / מפרט</span>
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("application", true)}
+            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
+              gapFilter === "application"
+                ? "bg-rose-50 border-rose-500 ring-2 ring-rose-400/30"
+                : "bg-white border-slate-200 hover:border-rose-400"
+            }`}
+          >
+            <span className="text-[11px] font-bold text-rose-700 flex items-center justify-between gap-1">
+              <span>חסר יישום ובטיחות</span>
+              <ArrowDownLeft className="size-3" />
+            </span>
             <strong className="text-xl font-black text-rose-600 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingApplication.toLocaleString()} /{" "}
-              {activeCategoryStats.missingSpec.toLocaleString()}
+              {activeCategoryStats.missingApplication.toLocaleString()}
             </strong>
-          </div>
+            <span className="text-[10px] text-slate-500">לחץ לניווט לשיטת יישום</span>
+          </button>
 
-          <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
-            <span className="text-[11px] font-bold text-slate-600 block">חסר סלנג / ערבית</span>
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("slang", true)}
+            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
+              gapFilter === "slang"
+                ? "bg-amber-50 border-amber-500 ring-2 ring-amber-400/30"
+                : "bg-white border-slate-200 hover:border-slate-400"
+            }`}
+          >
+            <span className="text-[11px] font-bold text-slate-700 flex items-center justify-between gap-1">
+              <span>חסר סלנג / ערבית</span>
+              <ArrowDownLeft className="size-3" />
+            </span>
             <strong className="text-xl font-black text-slate-900 tabular-nums block mt-0.5">
               {activeCategoryStats.missingSlang.toLocaleString()}
             </strong>
-          </div>
+            <span className="text-[10px] text-slate-500">לחץ לניווט למונחי קבלנים</span>
+          </button>
 
-          <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
-            <span className="text-[11px] font-bold text-slate-600 block">חסרה תמונה / סרטון</span>
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("spec", true)}
+            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
+              gapFilter === "spec"
+                ? "bg-emerald-50 border-[#047857] ring-2 ring-emerald-500/30"
+                : "bg-white border-slate-200 hover:border-[#047857]"
+            }`}
+          >
+            <span className="text-[11px] font-bold text-slate-700 flex items-center justify-between gap-1">
+              <span>חסר מפרט / מדיה</span>
+              <ArrowDownLeft className="size-3" />
+            </span>
             <strong className="text-xl font-black text-slate-900 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingImage.toLocaleString()} /{" "}
-              {activeCategoryStats.missingVideo.toLocaleString()}
+              {activeCategoryStats.missingSpec.toLocaleString()} /{" "}
+              {activeCategoryStats.missingImage.toLocaleString()}
             </strong>
-          </div>
+            <span className="text-[10px] text-slate-500">לחץ לניווט למפרט ות״י</span>
+          </button>
         </section>
 
-        {/* Real-Time Category Metrics Strip */}
-        <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
+        {/* Real-Time Category Metrics Strip (25+ Categories + Missing Data Navigation Cells) */}
+        <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h2 className="text-xs font-black text-[#0f172a] flex items-center gap-1.5">
-              <BarChart3 className="size-4 text-[#047857]" />
-              <span>מדדי קטגוריה בזמן אמת ({categorySummary.byCategory.length} קטגוריות)</span>
-            </h2>
+            <div>
+              <h2 className="text-xs sm:text-sm font-black text-[#0f172a] flex items-center gap-1.5">
+                <BarChart3 className="size-4 text-[#047857]" />
+                <span>
+                  מדדי קטגוריה בזמן אמת ({categorySummary.byCategory.length} קטגוריות — לחיצה מעדכנת
+                  ומעתיקה פקודה)
+                </span>
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                קטגוריה פעילה: <strong className="text-[#047857]">{selectedCategory}</strong> ·
+                לחיצה על כל קטגוריה או תא מדד תעדכן מיד את פקודת החיפוש המקצועית ותעתיק אותה ללוח
+              </p>
+            </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
+                onClick={() => void copyCommandForSelection(selectedCategory, gapFilter, false)}
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#f59e0b] hover:bg-amber-400 text-[#0f172a] text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedCategoryName === selectedCategory ? (
+                  <>
+                    <Check className="size-3.5" />
+                    <span>פקודת {selectedCategory} הועתקה!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3.5" />
+                    <span>העתק פקודה ל־{selectedCategory}</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => selectBatchOfIncomplete(20)}
-                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckSquare className="size-3.5 text-[#f59e0b]" />
-                <span>בחר 20 פריטים חסרים</span>
+                <span>בחר 20 חסרים</span>
               </button>
               <button
                 type="button"
                 onClick={() => selectBatchOfIncomplete(30)}
-                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckSquare className="size-3.5 text-[#f59e0b]" />
-                <span>בחר 30 פריטים חסרים</span>
+                <span>בחר 30 חסרים</span>
               </button>
               {selectedCheckedProducts.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setCheckedSkus({})}
-                  className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                  className="min-h-[36px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
                 >
                   נקה בחירה ({selectedCheckedProducts.length})
                 </button>
@@ -608,44 +790,178 @@ export function KnowledgeEnrichmentWorkspace({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {/* 25+ Real-Time Category Metric Cards Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 max-h-64 overflow-y-auto p-0.5">
             <button
               type="button"
-              onClick={() => setSelectedCategory("הכל")}
-              className={`shrink-0 rounded-2xl border px-3 py-2 text-right transition-colors cursor-pointer ${
+              onClick={() => selectCategoryAndUpdateCommand("הכל", true)}
+              className={`rounded-2xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                 selectedCategory === "הכל"
-                  ? "bg-[#0f172a] text-white border-[#0f172a]"
+                  ? "bg-[#0f172a] text-white border-[#0f172a] shadow-sm"
                   : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
               }`}
             >
-              <span className="text-xs font-black block">
-                כל הקטלוג ({categorySummary.overall.totalSkus})
-              </span>
-              <span className="text-[10px] opacity-80 tabular-nums">
-                ציון {categorySummary.overall.avgScore}% · הצלחה{" "}
-                {categorySummary.overall.enrichmentSuccessRate}%
-              </span>
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-xs font-black truncate">
+                  כל הקטלוג ({categorySummary.overall.totalSkus})
+                </span>
+                {copiedCategoryName === "הכל" && (
+                  <Check className="size-3.5 text-[#f59e0b] shrink-0" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] opacity-85 tabular-nums">
+                  <span>ציון {categorySummary.overall.avgScore}%</span>
+                  <span>הצלחה {categorySummary.overall.enrichmentSuccessRate}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-black/15 overflow-hidden">
+                  <div
+                    className="h-full bg-[#f59e0b]"
+                    style={{ width: `${categorySummary.overall.avgScore}%` }}
+                  />
+                </div>
+              </div>
             </button>
 
-            {categorySummary.byCategory.map((cat) => (
-              <button
-                key={cat.category}
-                type="button"
-                onClick={() => setSelectedCategory(cat.category)}
-                className={`shrink-0 rounded-2xl border px-3 py-2 text-right transition-colors cursor-pointer ${
-                  selectedCategory === cat.category
-                    ? "bg-[#047857] text-white border-[#047857]"
-                    : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
-                }`}
-              >
-                <span className="text-xs font-black block">
-                  {cat.category} ({cat.totalSkus})
-                </span>
-                <span className="text-[10px] opacity-85 tabular-nums">
-                  מקצועיות {cat.avgScore}% · חסר משקל: {cat.missingWeight}
-                </span>
-              </button>
-            ))}
+            {categorySummary.byCategory.map((cat) => {
+              const isSelected = selectedCategory === cat.category;
+              const isCopied = copiedCategoryName === cat.category;
+              return (
+                <button
+                  key={cat.category}
+                  type="button"
+                  onClick={() => selectCategoryAndUpdateCommand(cat.category, true)}
+                  className={`rounded-2xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+                    isSelected
+                      ? "bg-[#047857] text-white border-[#047857] shadow-sm ring-2 ring-emerald-500/25"
+                      : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-black truncate">
+                      {cat.category} ({cat.totalSkus})
+                    </span>
+                    {isCopied ? (
+                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-[#f59e0b] text-[#0f172a] shrink-0">
+                        הועתק
+                      </span>
+                    ) : (
+                      <Copy className="size-3 opacity-60 shrink-0" />
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] opacity-90 tabular-nums">
+                      <span>ציון {cat.avgScore}%</span>
+                      <span>חסר משקל: {cat.missingWeight}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-black/15 overflow-hidden">
+                      <div
+                        className={`h-full ${isSelected ? "bg-[#f59e0b]" : "bg-[#047857]"}`}
+                        style={{ width: `${cat.avgScore}%` }}
+                      />
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Interactive Missing-Data Metric Cells (Dynamic Navigation per Gap) */}
+          <div className="rounded-2xl bg-[#f8fafc] border border-slate-200 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-black text-[#0f172a]">
+                תאי מדד וניווט דינאמי לכל נתון חסר בקטגוריה &quot;{selectedCategory}&quot;
+              </span>
+              <span className="text-[10px] text-slate-500">
+                לחיצה על כל תא מדד תפתח את פקודת החיפוש הממוקדת לנתון החסר ותעתיק אותה אוטומטית
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {(
+                [
+                  {
+                    id: "weight",
+                    label: "חסר משקל (0 ק״ג)",
+                    missing: activeCategoryStats.missingWeight,
+                  },
+                  {
+                    id: "application",
+                    label: "חסר שיטת יישום",
+                    missing: activeCategoryStats.missingApplication,
+                  },
+                  {
+                    id: "slang",
+                    label: "חסר סלנג / ערבית",
+                    missing: activeCategoryStats.missingSlang,
+                  },
+                  {
+                    id: "spec",
+                    label: "חסר מפרט טכני ות״י",
+                    missing: activeCategoryStats.missingSpec,
+                  },
+                  {
+                    id: "image",
+                    label: "חסרה תמונה",
+                    missing: activeCategoryStats.missingImage,
+                  },
+                  {
+                    id: "video",
+                    label: "חסר סרטון",
+                    missing: activeCategoryStats.missingVideo,
+                  },
+                ] as Array<{ id: GapType; label: string; missing: number }>
+              ).map((cell) => {
+                const total = Math.max(1, activeCategoryStats.totalSkus);
+                const completePct = Math.max(
+                  0,
+                  Math.min(100, Math.round(((total - cell.missing) / total) * 100)),
+                );
+                const isActiveCell = gapFilter === cell.id;
+
+                return (
+                  <button
+                    key={cell.id}
+                    type="button"
+                    onClick={() => navigateToMissingGap(cell.id, true)}
+                    className={`rounded-xl border p-2.5 text-right transition-all cursor-pointer space-y-1.5 ${
+                      isActiveCell
+                        ? "bg-[#0f172a] text-white border-[#f59e0b] ring-2 ring-[#f59e0b]/40"
+                        : "bg-white text-slate-800 border-slate-200 hover:border-[#047857]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-black leading-tight">{cell.label}</span>
+                      <ArrowDownLeft
+                        className={`size-3.5 shrink-0 ${
+                          isActiveCell ? "text-[#f59e0b]" : "text-slate-400"
+                        }`}
+                      />
+                    </div>
+                    <div className="flex items-baseline justify-between text-xs tabular-nums">
+                      <strong
+                        className={`text-sm font-black ${
+                          isActiveCell
+                            ? "text-[#f59e0b]"
+                            : cell.missing > 0
+                              ? "text-rose-600"
+                              : "text-[#047857]"
+                        }`}
+                      >
+                        {cell.missing.toLocaleString()}
+                      </strong>
+                      <span className="text-[10px] opacity-75">השלמה {completePct}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
+                      <div
+                        className={`h-full ${isActiveCell ? "bg-[#f59e0b]" : "bg-[#047857]"}`}
+                        style={{ width: `${completePct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Search & Gap Filter Bar */}
@@ -678,7 +994,7 @@ export function KnowledgeEnrichmentWorkspace({
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => setGapFilter(pill.id)}
+                  onClick={() => navigateToMissingGap(pill.id, false)}
                   className={`min-h-[32px] px-2.5 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
                     gapFilter === pill.id
                       ? "bg-[#f59e0b] text-[#0f172a]"
@@ -693,126 +1009,134 @@ export function KnowledgeEnrichmentWorkspace({
         </section>
 
         {/* Mode Switcher: External Prompt + Paste vs Internal Gemini Runner */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setActiveTab("external")}
-            className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
-              activeTab === "external"
-                ? "bg-[#0f172a] text-[#f59e0b]"
-                : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            <FileSearch className="size-4" />
-            <span>פקודות חיפוש חיצוניות + הדבקת ממצאים (20 / 30 פריטים)</span>
-          </button>
+        <div ref={commandSectionRef} className="scroll-mt-20 space-y-4">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setActiveTab("external")}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
+                activeTab === "external"
+                  ? "bg-[#0f172a] text-[#f59e0b]"
+                  : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <FileSearch className="size-4" />
+              <span>
+                פקודות חיפוש מקצועיות + הדבקת ממצאים ({selectedCategory} · 20 / 30 פריטים)
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("internal_ai")}
-            className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
-              activeTab === "internal_ai"
-                ? "bg-[#047857] text-white"
-                : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            <Sparkles className="size-4" />
-            <span>מנוע AI פנימי (5 שלבים) + השוואת Diff</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("internal_ai")}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
+                activeTab === "internal_ai"
+                  ? "bg-[#047857] text-white"
+                  : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Sparkles className="size-4" />
+              <span>מנוע AI פנימי (5 שלבים) + השוואת Diff</span>
+            </button>
+          </div>
 
-        {/* Active Top Workflow Panel */}
-        {activeTab === "external" ? (
-          <ExternalPromptAndPastePanel
-            selectedProducts={selectedCheckedProducts}
-            filteredIncompleteProducts={incompleteFilteredProducts}
-            catalog={products}
-            onSaveDirect={saveDirectToSheet}
-          />
-        ) : (
-          <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-black text-[#0f172a]">
-                  הרצת אצווה אוטומטית בתוך Gemini Studio (Google Search Grounding)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  מריץ 5 שלבים בזמן אמת מול קטלוג מילון_לוגסטי עם השהיית הגנה מפני חריגת מכסה.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {!batchProgress.running ? (
-                  ([5, 15, 50] as const).map((batchSize) => (
+          {/* Active Top Workflow Panel */}
+          {activeTab === "external" ? (
+            <ExternalPromptAndPastePanel
+              activeCategory={selectedCategory}
+              activeGapFilter={gapFilter}
+              activeCategoryStats={activeCategoryStats}
+              selectedProducts={selectedCheckedProducts}
+              filteredIncompleteProducts={incompleteFilteredProducts}
+              catalog={products}
+              onSelectGapFilter={(gap) => navigateToMissingGap(gap, false)}
+              onSaveDirect={saveDirectToSheet}
+            />
+          ) : (
+            <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-black text-[#0f172a]">
+                    הרצת אצווה אוטומטית בתוך Gemini Studio (Google Search Grounding)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    מריץ 5 שלבים בזמן אמת מול קטלוג מילון_לוגסטי עם השהיית הגנה מפני חריגת מכסה.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {!batchProgress.running ? (
+                    ([5, 15, 50] as const).map((batchSize) => (
+                      <button
+                        key={batchSize}
+                        type="button"
+                        onClick={() => void runBatch(batchSize)}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Play className="size-3.5 text-[#f59e0b]" />
+                        <span>הרץ אצווה ({batchSize})</span>
+                      </button>
+                    ))
+                  ) : (
                     <button
-                      key={batchSize}
                       type="button"
-                      onClick={() => void runBatch(batchSize)}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      onClick={() => {
+                        batchAbortRef.current = true;
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Play className="size-3.5 text-[#f59e0b]" />
-                      <span>הרץ אצווה ({batchSize})</span>
+                      <Square className="size-3.5" />
+                      <span>
+                        עצור אצווה ({batchProgress.completed}/{batchProgress.total})
+                      </span>
                     </button>
-                  ))
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      batchAbortRef.current = true;
-                    }}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Square className="size-3.5" />
-                    <span>
-                      עצור אצווה ({batchProgress.completed}/{batchProgress.total})
+                  )}
+
+                  {readyCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveAllReady()}
+                      disabled={savingAll}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {savingAll ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Save className="size-3.5" />
+                      )}
+                      <span>שמור מוכנים ({readyCount})</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {batchProgress.running && (
+                <div className="rounded-2xl bg-slate-900 text-white p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold flex items-center gap-2">
+                      <Loader2 className="size-4 animate-spin text-[#f59e0b]" />
+                      <span>מעבד מק״ט {batchProgress.currentSku}...</span>
                     </span>
-                  </button>
-                )}
-
-                {readyCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveAllReady()}
-                    disabled={savingAll}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {savingAll ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <Save className="size-3.5" />
-                    )}
-                    <span>שמור מוכנים ({readyCount})</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {batchProgress.running && (
-              <div className="rounded-2xl bg-slate-900 text-white p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold flex items-center gap-2">
-                    <Loader2 className="size-4 animate-spin text-[#f59e0b]" />
-                    <span>מעבד מק״ט {batchProgress.currentSku}...</span>
-                  </span>
-                  <span className="font-mono tabular-nums">
-                    {batchProgress.completed} / {batchProgress.total}
-                  </span>
+                    <span className="font-mono tabular-nums">
+                      {batchProgress.completed} / {batchProgress.total}
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-[#f59e0b] transition-all duration-300"
+                      style={{
+                        width: `${
+                          batchProgress.total > 0
+                            ? Math.round((batchProgress.completed / batchProgress.total) * 100)
+                            : 0
+                        }%`,
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-[#f59e0b] transition-all duration-300"
-                    style={{
-                      width: `${
-                        batchProgress.total > 0
-                          ? Math.round((batchProgress.completed / batchProgress.total) * 100)
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-          </section>
-        )}
+              )}
+            </section>
+          )}
+        </div>
 
         {/* Split Workspace: Live Product List + Inspector & Noa AI Preview */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
