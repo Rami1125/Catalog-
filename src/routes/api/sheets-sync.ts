@@ -2,11 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { unauthorizedResponse, verifyAdminRequest } from "@/lib/auth.server";
 import { enqueueCounterOrder } from "@/lib/counter-queue.server";
 import { APPS_SCRIPT_ENDPOINT, invalidateLobbyCache } from "@/lib/lobby.server";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
+import { normalizeSku } from "@/lib/sku";
 
 export const DEFAULT_APPS_SCRIPT_URL = APPS_SCRIPT_ENDPOINT;
 
 interface SheetSyncPayload {
-  action?: "append_order" | "log_chat" | "ping" | "upsert_media";
+  action?: "append_order" | "log_chat" | "ping" | "upsert_media" | "enrich_product_5steps";
   mediaCode?: string;
   eventType?: string;
   lang?: string;
@@ -14,6 +16,10 @@ interface SheetSyncPayload {
   directUrl?: string;
   triggers?: string;
   updatedBy?: string;
+  sku?: string;
+  weightKg?: number;
+  enrichedText?: string;
+  complementarySkus?: string[];
   order?: {
     id?: string;
     sku: string;
@@ -119,6 +125,95 @@ export const Route = createFileRoute("/api/sheets-sync")({
               media: mediaPayload,
               remoteResult,
             });
+          }
+
+          // 0.5. 5-Step Product Knowledge Enrichment Write-Back to מילון_לוגסטי: ADMIN ONLY
+          if (body.action === "enrich_product_5steps") {
+            if (!verifyAdminRequest(request)) {
+              return unauthorizedResponse("שמירת העשרת ידע ל-מילון_לוגסטי מחייבת הזדהות מנהל.");
+            }
+
+            const rl = checkRateLimit(request, "sheets-sync-enrich", 30, 60_000);
+            if (!rl.allowed) {
+              return rateLimitResponse(rl.retryAfterSec);
+            }
+
+            const cleanSku = normalizeSku(body.sku);
+            const rawWeight = Number(body.weightKg);
+            const weightKg =
+              Number.isFinite(rawWeight) && rawWeight >= 0 && rawWeight <= 25000
+                ? Math.round(rawWeight * 100) / 100
+                : 0;
+            const enrichedText =
+              typeof body.enrichedText === "string" ? body.enrichedText.trim() : "";
+            const complementarySkus = Array.isArray(body.complementarySkus)
+              ? body.complementarySkus
+                  .map((s) => normalizeSku(s))
+                  .filter(Boolean)
+                  .slice(0, 20)
+              : [];
+            const updatedBy =
+              typeof body.updatedBy === "string" && body.updatedBy.trim()
+                ? body.updatedBy.trim().slice(0, 80)
+                : "ראמי מסארווה";
+
+            if (!cleanSku || !enrichedText) {
+              return Response.json(
+                {
+                  success: false,
+                  error: "חובה לציין מק״ט וטקסט מועשר לשמירה ל-מילון_לוגסטי.",
+                },
+                { status: 400 },
+              );
+            }
+
+            const enrichPayload = {
+              action: "enrich_product_5steps",
+              sku: cleanSku,
+              weightKg,
+              enrichedText,
+              complementarySkus,
+              updatedBy,
+            };
+
+            let syncedToSheet = false;
+            let remoteResult: unknown = null;
+            let remoteError = "";
+            try {
+              const res = await fetch(webhookUrl, {
+                method: "POST",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify(enrichPayload),
+                redirect: "follow",
+                signal: AbortSignal.timeout(10_000),
+              });
+              const parsed = (await res.json().catch(() => null)) as {
+                status?: string;
+                message?: string;
+              } | null;
+              remoteResult = parsed;
+              if (res.ok && parsed?.status !== "error") {
+                syncedToSheet = true;
+              } else {
+                remoteError = parsed?.message || `HTTP ${res.status}`;
+              }
+            } catch (err) {
+              remoteError = err instanceof Error ? err.message : String(err);
+              console.warn("enrich_product_5steps forwarding warning:", err);
+            }
+
+            invalidateLobbyCache();
+
+            return Response.json(
+              {
+                success: syncedToSheet,
+                syncedToSheet,
+                payload: enrichPayload,
+                remoteResult,
+                ...(remoteError ? { error: remoteError } : {}),
+              },
+              { status: syncedToSheet ? 200 : 502 },
+            );
           }
 
           // 1. Log chat to Apps Script (Strictly price-free)

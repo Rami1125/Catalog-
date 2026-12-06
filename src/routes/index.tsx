@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Store,
   Tv,
   X,
@@ -629,6 +630,15 @@ export function Index() {
               <Store className="size-3.5" />
               <span>עמדת נציג (POS)</span>
             </button>
+
+            <Link
+              to="/enrich"
+              className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800/80 text-amber-300 hover:text-white hover:bg-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border border-amber-500/30"
+              title="מנוע העשרת ידע 5 שלבים — מילון_לוגסטי"
+            >
+              <Sparkles className="size-3.5 text-[#f59e0b]" />
+              <span>העשרת ידע AI</span>
+            </Link>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">

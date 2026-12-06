@@ -40,6 +40,8 @@ function doPost(e) {
       return handleLogChat(ss, data.chat || data);
     } else if (action === "upsert_media") {
       return handleUpsertMedia(ss, data);
+    } else if (action === "enrich_product_5steps") {
+      return handleEnrichProduct5Steps(ss, data);
     } else {
       return jsonResponse({ status: "error", message: "Unsupported action: " + action }, 400);
     }
@@ -182,6 +184,55 @@ function handleUpsertMedia(ss, payload) {
     sheet.appendRow(rowValues);
     return jsonResponse({ status: "success", inserted: true, mediaCode: rowValues[0] });
   }
+}
+
+function handleEnrichProduct5Steps(ss, payload) {
+  const sheet = ss.getSheetByName("מילון_לוגיסט") || ss.getSheetByName("מילון_לוגסטי");
+  if (!sheet) {
+    return jsonResponse({ status: "error", message: "Sheet מילון_לוגיסט not found" }, 404);
+  }
+
+  const targetSku = String(payload.sku || "").trim();
+  const enrichedText = String(payload.enrichedText || "").trim();
+  const weightKg = Number(payload.weightKg);
+  const complementarySkus = Array.isArray(payload.complementarySkus)
+    ? payload.complementarySkus.join(", ")
+    : "";
+  const updatedBy = String(payload.updatedBy || "ראמי מסארווה").trim();
+
+  if (!targetSku || !enrichedText) {
+    return jsonResponse({ status: "error", message: "Missing sku or enrichedText" }, 400);
+  }
+
+  const values = sheet.getDataRange().getValues();
+  let matchedRow = -1;
+  for (let i = 1; i < values.length; i++) {
+    const rowSku = String(values[i][0] || "").trim();
+    if (rowSku === targetSku) {
+      matchedRow = i + 1;
+      break;
+    }
+  }
+
+  if (matchedRow === -1) {
+    return jsonResponse({ status: "error", message: "SKU not found: " + targetSku }, 404);
+  }
+
+  // Column E (5): סלנג ומילות מפתח לנרמול AI | Column G (7): משקל יח' (ק"ג)
+  sheet.getRange(matchedRow, 5).setValue(enrichedText);
+  if (isFinite(weightKg) && weightKg > 0) {
+    sheet.getRange(matchedRow, 7).setValue(weightKg);
+  }
+
+  return jsonResponse({
+    status: "success",
+    updatedRow: matchedRow,
+    sku: targetSku,
+    weightKg: isFinite(weightKg) ? weightKg : null,
+    complementarySkus: complementarySkus,
+    updatedBy: updatedBy,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 function jsonResponse(obj) {
