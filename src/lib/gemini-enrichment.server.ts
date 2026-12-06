@@ -31,7 +31,7 @@ export type {
 
 function getGeminiApiKey(): string {
   return (
-    process.env["GEMINI_API_KEY"] ||
+    process.env["GEMINI_API_KEYS"] ||
     process.env["GOOGLE_GENERATIVE_AI_API_KEY"] ||
     ""
   ).trim();
