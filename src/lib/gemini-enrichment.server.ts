@@ -3,7 +3,7 @@
 // Uses @google/genai with gemini-4-hydrogen + Google Search Grounding
 // ============================================================================
 
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import type {
   EnrichmentStep1Identity,
   EnrichmentStep2Technical,
@@ -50,11 +50,29 @@ function getGeminiApiKeys(): string[] {
   return keys;
 }
 
-export function buildCatalogIndexText(catalog: Product[]): string {
-  return catalog
-    .filter((p) => p.sku && p.name)
-    .slice(0, 650)
-    .map((p) => {
+const COMPLEMENTARY_KEYWORD_RE =
+  /פריימר|יסוד|בונד|לטקס|sbr|רשת|ספייסר|רובה|איטום|דבק|מלט|טיח|בורג|מסלול|ניצב|סרט|בלה|משטח|פקדון|שפכטל|פיבר|מקשר|סיקה/i;
+
+export function buildCatalogIndexText(catalog: Product[], targetProduct?: Product): string {
+  const valid = catalog.filter(
+    (p) => p.sku && p.name && (!targetProduct || !skusMatch(p.sku, targetProduct.sku)),
+  );
+
+  const scored = valid.map((p) => {
+    let score = 0;
+    const text = `${p.name} ${p.category} ${p.slangKeywords || ""}`;
+    if (COMPLEMENTARY_KEYWORD_RE.test(text)) score += 3;
+    if (targetProduct && p.category === targetProduct.category) score += 2;
+    if (targetProduct && p.branchType && p.branchType === targetProduct.branchType) score += 1;
+    if (p.sku === "60060" || p.sku === "60002") score += 4;
+    return { p, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  return scored
+    .slice(0, 95)
+    .map(({ p }) => {
       const weightStr =
         typeof p.unitWeightKg === "number" && p.unitWeightKg > 0 ? `${p.unitWeightKg}kg` : "0kg";
       return `${p.sku} | ${p.name} | ${p.category || "כללי"} | ${p.unitLabel || "יח'"} | ${weightStr}`;
@@ -191,7 +209,7 @@ export async function runFiveStepProductEnrichment(params: {
   }
 
   const { product, catalog } = params;
-  const catalogIndex = buildCatalogIndexText(catalog);
+  const catalogIndex = buildCatalogIndexText(catalog, product);
   const currentCombined = [
     product.slangKeywords,
     product.techSpec ? `מידע טכני: ${product.techSpec}` : "",
@@ -258,42 +276,64 @@ ${catalogIndex}
 2. weightKg חייב להיות מספר חיובי מדויק ליחידה בודדת (${product.unitLabel}) ולא למשטח שלם (אלא אם היחידה היא משטח/בלה).
 3. אל תכלול מחירים או סכומי כסף בשום שדה.`;
 
-  const modelUsed = "gemini-4-hydrogen";
+  const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
+  let modelUsed: string = candidateModels[0];
   let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null = null;
   let lastError: unknown = null;
 
-  for (const apiKey of apiKeys) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build",
+  outerLoop: for (const modelName of candidateModels) {
+    for (let keyIdx = 0; keyIdx < apiKeys.length; keyIdx++) {
+      const apiKey = apiKeys[keyIdx]!;
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              "User-Agent": "aistudio-build",
+            },
           },
-        },
-      });
-      response = await ai.models.generateContent({
-        model: modelUsed,
-        contents: prompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-        },
-      });
-      break;
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("429") || msg.toLowerCase().includes("quota")) {
-        continue;
+        });
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+        modelUsed = modelName;
+        break outerLoop;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isQuotaOrRateLimit =
+          msg.includes("429") ||
+          msg.includes("RESOURCE_EXHAUSTED") ||
+          msg.toLowerCase().includes("quota");
+        if (isQuotaOrRateLimit) {
+          // Brief backoff before rotating key / trying lighter model
+          await new Promise((r) => setTimeout(r, 850));
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
   }
 
   if (!response) {
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("כל מפתחות ה-API החזירו שגיאה זמנית (429).");
+    const rawErr = lastError instanceof Error ? lastError.message : String(lastError || "");
+    if (
+      rawErr.includes("429") ||
+      rawErr.includes("RESOURCE_EXHAUSTED") ||
+      rawErr.toLowerCase().includes("quota")
+    ) {
+      throw new Error(
+        "מכסת הבקשות של מפתח ה-Gemini API (429 RESOURCE_EXHAUSTED) מוצתה כעת. יש לבדוק את המכסה והחיוב ב-Google AI Studio (ai.dev/rate-limit) או להגדיר מפתח נוסף/בתשלום במשתני הסביבה ב-Vercel (GEMINI_API_KEY / GEMINI_API_KEYS).",
+      );
+    }
+    throw lastError instanceof Error ? lastError : new Error("שגיאה בקריאת מודל הידע של Gemini.");
   }
 
   const rawText = response.text || "";

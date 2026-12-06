@@ -162,59 +162,64 @@ export function KnowledgeEnrichmentWorkspace({
 
   const activeRowState = activeProduct ? rowStates[activeProduct.sku] : undefined;
 
-  const enrichSingleSku = useCallback(async (sku: string): Promise<boolean> => {
-    setRowStates((prev) => {
-      const existing = prev[sku];
-      const { error: _ignoredError, ...rest } = existing || {};
-      return {
-        ...prev,
-        [sku]: { ...rest, status: "running" },
-      };
-    });
-
-    try {
-      const res = await fetch("/api/enrich-product", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ sku }),
+  const enrichSingleSku = useCallback(
+    async (sku: string): Promise<{ ok: boolean; rateLimited?: boolean }> => {
+      setRowStates((prev) => {
+        const existing = prev[sku];
+        const { error: _ignoredError, ...rest } = existing || {};
+        return {
+          ...prev,
+          [sku]: { ...rest, status: "running" },
+        };
       });
 
-      const data = (await res.json()) as {
-        success?: boolean;
-        error?: string;
-        enrichment?: ProductFiveStepEnrichment;
-      };
+      try {
+        const res = await fetch("/api/enrich-product", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({ sku }),
+        });
 
-      if (!res.ok || !data.success || !data.enrichment) {
-        const errMsg = data.error || `שגיאת שרת (${res.status})`;
+        const data = (await res.json()) as {
+          success?: boolean;
+          error?: string;
+          code?: string;
+          enrichment?: ProductFiveStepEnrichment;
+        };
+
+        if (!res.ok || !data.success || !data.enrichment) {
+          const errMsg = data.error || `שגיאת שרת (${res.status})`;
+          const rateLimited = res.status === 429 || data.code === "RESOURCE_EXHAUSTED";
+          setRowStates((prev) => ({
+            ...prev,
+            [sku]: { ...prev[sku], status: "error", error: errMsg },
+          }));
+          return { ok: false, rateLimited };
+        }
+
+        const enrichment = data.enrichment;
+        setRowStates((prev) => ({
+          ...prev,
+          [sku]: {
+            status: "ready",
+            result: enrichment,
+            editedWeightKg: enrichment.weightKg,
+            editedText: enrichment.enrichedText,
+          },
+        }));
+        return { ok: true };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : "תקלת תקשורת בהעשרת הנתונים";
         setRowStates((prev) => ({
           ...prev,
           [sku]: { ...prev[sku], status: "error", error: errMsg },
         }));
-        return false;
+        return { ok: false };
       }
-
-      const enrichment = data.enrichment;
-      setRowStates((prev) => ({
-        ...prev,
-        [sku]: {
-          status: "ready",
-          result: enrichment,
-          editedWeightKg: enrichment.weightKg,
-          editedText: enrichment.enrichedText,
-        },
-      }));
-      return true;
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : "תקלת תקשורת בהעשרת הנתונים";
-      setRowStates((prev) => ({
-        ...prev,
-        [sku]: { ...prev[sku], status: "error", error: errMsg },
-      }));
-      return false;
-    }
-  }, []);
+    },
+    [],
+  );
 
   const saveSingleSkuToSheet = useCallback(
     async (sku: string): Promise<boolean> => {
@@ -335,8 +340,8 @@ export function KnowledgeEnrichmentWorkspace({
           currentSku: item.sku,
         });
 
-        const success = await enrichSingleSku(item.sku);
-        if (success) okCount++;
+        const result = await enrichSingleSku(item.sku);
+        if (result.ok) okCount++;
 
         setBatchProgress({
           running: true,
@@ -345,9 +350,15 @@ export function KnowledgeEnrichmentWorkspace({
           currentSku: item.sku,
         });
 
+        if (result.rateLimited) {
+          batchAbortRef.current = true;
+          toast.error("האצווה נעצרה אוטומטית: מכסת Gemini API מוצתה (429).");
+          break;
+        }
+
         // Respect rate-limits cleanly between calls
         if (i < candidates.length - 1 && !batchAbortRef.current) {
-          await new Promise((r) => setTimeout(r, 900));
+          await new Promise((r) => setTimeout(r, 2200));
         }
       }
 

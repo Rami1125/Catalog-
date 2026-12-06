@@ -57,11 +57,16 @@ export const Route = createFileRoute("/api/enrich-product")({
           });
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          const status = msg.includes("חסר בהגדרות") ? 503 : msg.includes("429") ? 429 : 500;
+          const isQuota =
+            msg.includes("429") ||
+            msg.includes("RESOURCE_EXHAUSTED") ||
+            msg.toLowerCase().includes("quota");
+          const status = msg.includes("חסר בהגדרות") ? 503 : isQuota ? 429 : 500;
           return Response.json(
             {
               success: false,
               error: msg,
+              ...(isQuota ? { code: "RESOURCE_EXHAUSTED" } : {}),
             },
             { status },
           );
