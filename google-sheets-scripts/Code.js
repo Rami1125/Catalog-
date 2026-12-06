@@ -219,9 +219,18 @@ function handleEnrichProduct5Steps(ss, payload) {
   }
 
   // Column E (5): סלנג ומילות מפתח לנרמול AI | Column G (7): משקל יח' (ק"ג)
+  // Column P (16): imageUrl | Column Q (17): videoUrl
   sheet.getRange(matchedRow, 5).setValue(enrichedText);
   if (isFinite(weightKg) && weightKg > 0) {
     sheet.getRange(matchedRow, 7).setValue(weightKg);
+  }
+  const imageUrl = String(payload.imageUrl || "").trim();
+  const videoUrl = String(payload.videoUrl || "").trim();
+  if (imageUrl) {
+    sheet.getRange(matchedRow, 16).setValue(imageUrl);
+  }
+  if (videoUrl) {
+    sheet.getRange(matchedRow, 17).setValue(videoUrl);
   }
 
   return jsonResponse({
@@ -230,6 +239,8 @@ function handleEnrichProduct5Steps(ss, payload) {
     sku: targetSku,
     weightKg: isFinite(weightKg) ? weightKg : null,
     complementarySkus: complementarySkus,
+    imageUrl: imageUrl || null,
+    videoUrl: videoUrl || null,
     updatedBy: updatedBy,
     updatedAt: new Date().toISOString(),
   });

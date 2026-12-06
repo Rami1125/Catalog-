@@ -20,6 +20,8 @@ interface SheetSyncPayload {
   weightKg?: number;
   enrichedText?: string;
   complementarySkus?: string[];
+  imageUrl?: string;
+  videoUrl?: string;
   order?: {
     id?: string;
     sku: string;
@@ -157,6 +159,19 @@ export const Route = createFileRoute("/api/sheets-sync")({
                 ? body.updatedBy.trim().slice(0, 80)
                 : "ראמי מסארווה";
 
+            const sanitizeMedia = (raw: unknown): string => {
+              if (typeof raw !== "string") return "";
+              const val = raw.trim();
+              if (!val) return "";
+              if (val.startsWith("https://") || val.startsWith("http://") || val.startsWith("/")) {
+                return val.slice(0, 1200);
+              }
+              return "";
+            };
+
+            const imageUrl = sanitizeMedia(body.imageUrl);
+            const videoUrl = sanitizeMedia(body.videoUrl);
+
             if (!cleanSku || !enrichedText) {
               return Response.json(
                 {
@@ -173,6 +188,8 @@ export const Route = createFileRoute("/api/sheets-sync")({
               weightKg,
               enrichedText,
               complementarySkus,
+              ...(imageUrl ? { imageUrl } : {}),
+              ...(videoUrl ? { videoUrl } : {}),
               updatedBy,
             };
 
