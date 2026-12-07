@@ -61,9 +61,9 @@ export function ProductMarketingSloganOverlay({
       dir="rtl"
       className={
         isKiosk
-          ? "relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0f172a] via-[#131f38] to-[#0f172a] border border-[#f59e0b]/35 p-6 xl:p-7 shadow-2xl space-y-3"
+          ? "relative overflow-hidden rounded-3xl bg-slate-900/65 backdrop-blur-md border border-[#f59e0b]/40 p-4 lg:p-5 shadow-2xl space-y-2"
           : isWidescreen
-            ? "relative overflow-hidden rounded-2xl bg-[#0f172a] text-white p-5 border border-[#f59e0b]/30 shadow-lg space-y-2.5"
+            ? "relative overflow-hidden rounded-2xl bg-slate-900/65 backdrop-blur-md text-white p-4 lg:p-5 border border-[#f59e0b]/35 shadow-lg space-y-2"
             : "relative overflow-hidden rounded-2xl bg-[#0f172a] text-white p-4 sm:p-5 border border-slate-800 shadow-md space-y-2"
       }
     >
@@ -80,10 +80,10 @@ export function ProductMarketingSloganOverlay({
       >
         <span
           className={`inline-flex items-center gap-1.5 rounded-lg bg-[#f59e0b]/15 border border-[#f59e0b]/35 px-2.5 py-0.5 font-black text-[#f59e0b] animate-segment-badge ${
-            isKiosk ? "text-sm px-3 py-1" : "text-[11px]"
+            isKiosk ? "text-xs lg:text-sm px-3 py-1" : "text-[11px]"
           }`}
         >
-          <Sparkles className={isKiosk ? "size-4" : "size-3"} />
+          <Sparkles className={isKiosk ? "size-3.5 lg:size-4" : "size-3"} />
           <span>{currentSlogan.badge}</span>
         </span>
 
@@ -102,11 +102,11 @@ export function ProductMarketingSloganOverlay({
       {/* Segment 2: Headline sentence */}
       <p
         key={`title-${product.sku}-${currentSlogan.id}`}
-        className={`relative z-10 font-black text-white leading-snug animate-segment-headline ${
+        className={`relative z-10 font-black text-white leading-snug animate-segment-headline line-clamp-2 ${
           isKiosk
-            ? "text-2xl xl:text-3xl"
+            ? "text-lg lg:text-xl xl:text-2xl"
             : isWidescreen
-              ? "text-xl xl:text-2xl"
+              ? "text-lg xl:text-xl"
               : "text-base sm:text-lg"
         }`}
       >
@@ -116,9 +116,9 @@ export function ProductMarketingSloganOverlay({
       {/* Segment 3: Body marketing sentence (1-2 sentences) */}
       <p
         key={`body-${product.sku}-${currentSlogan.id}`}
-        className={`relative z-10 text-slate-200 leading-relaxed animate-segment-body ${
+        className={`relative z-10 text-slate-200 leading-relaxed animate-segment-body line-clamp-2 ${
           isKiosk
-            ? "text-lg xl:text-xl"
+            ? "text-sm lg:text-base xl:text-lg"
             : isWidescreen
               ? "text-sm xl:text-base"
               : "text-xs sm:text-sm"
@@ -131,7 +131,7 @@ export function ProductMarketingSloganOverlay({
       <div
         key={`accent-${product.sku}-${currentSlogan.id}`}
         className={`relative z-10 pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-emerald-300 font-bold animate-segment-accent ${
-          isKiosk ? "text-sm xl:text-base" : "text-[11px] sm:text-xs"
+          isKiosk ? "text-xs lg:text-sm xl:text-base" : "text-[11px] sm:text-xs"
         }`}
       >
         <span className="inline-flex items-center gap-1.5">

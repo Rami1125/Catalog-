@@ -145,6 +145,17 @@ function parseFirstNumber(raw?: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function resolveAmbientVideoSrc(product?: Product): string {
+  const raw = (product?.videoUrl || product?.mediaUrl || "").trim();
+  if (raw && /\.(mp4|webm|mov)(\?|$)/i.test(raw)) {
+    return raw;
+  }
+  const cat = (product?.category || "").trim();
+  if (/גבס|תקרה|פרופיל/i.test(cat)) return "/videos/saban-drywall.mp4";
+  if (/שירות|מחשבון|ייעוץ/i.test(cat)) return "/videos/saban-noa-ai.mp4";
+  return "/videos/saban-builders.mp4";
+}
+
 function Kiosk1920SlideStage({
   currentProduct,
   currentIndex,
@@ -201,13 +212,34 @@ function Kiosk1920SlideStage({
       ? `${currentProduct.unitLabel} · ${animatedWeight} ק״ג`
       : currentProduct.unitWeight || currentProduct.unitLabel;
 
+  const ambientVideoSrc = resolveAmbientVideoSrc(currentProduct);
+
   return (
     <div
       dir="rtl"
       className="fixed inset-0 w-screen h-screen bg-[#0f172a] text-white flex flex-col justify-between overflow-hidden select-none cursor-none font-sans z-50"
     >
+      {/* Continuous localized ambient background video behind frosted glass layer */}
+      <video
+        key={ambientVideoSrc}
+        src={ambientVideoSrc}
+        poster="/saban-builders.jpg"
+        autoPlay
+        loop
+        muted
+        playsInline
+        preload="auto"
+        onError={(e) => {
+          const el = e.currentTarget;
+          if (!el.src.includes("/videos/saban-builders.mp4")) {
+            el.src = "/videos/saban-builders.mp4";
+          }
+        }}
+        className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-50 scale-[1.03] z-0"
+      />
+
       {/* Top Linear DisplayDuration Progress Bar */}
-      <div className="w-full h-2 bg-slate-900 overflow-hidden shrink-0">
+      <div className="relative z-10 w-full h-2 bg-slate-900/80 overflow-hidden shrink-0">
         <div
           className="h-full bg-gradient-to-r from-[#f59e0b] via-amber-400 to-[#047857] transition-all duration-100 ease-linear"
           style={{ width: `${progress}%` }}
@@ -215,30 +247,30 @@ function Kiosk1920SlideStage({
       </div>
 
       {/* Minimal Header Strip — Zero interactive controls */}
-      <header className="w-full px-6 lg:px-10 py-3 lg:py-4 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 shrink-0">
+      <header className="relative z-10 w-full px-6 lg:px-10 py-3 lg:py-3.5 flex items-center justify-between border-b border-white/15 bg-[#0f172a]/70 backdrop-blur-md shrink-0">
         <SabanLogo size="md" showTagline={true} />
 
         <div className="flex items-center gap-4">
-          <div className="rounded-2xl bg-[#047857]/20 border border-[#047857]/60 px-4 py-2 text-xs lg:text-sm font-black text-emerald-300 flex items-center gap-2">
+          <div className="rounded-2xl bg-[#047857]/25 backdrop-blur-sm border border-[#047857]/60 px-4 py-2 text-xs lg:text-sm font-black text-emerald-300 flex items-center gap-2">
             <ShieldCheck className="size-4 text-[#047857]" />
             <span>{currentProduct.preferredWarehouse || "סניף החרש 10 (מחסן 4)"}</span>
           </div>
 
-          <div className="font-mono text-sm lg:text-base font-black bg-slate-950 text-[#f59e0b] border border-[#f59e0b]/40 px-4 py-2 rounded-2xl tabular-nums">
+          <div className="font-mono text-sm lg:text-base font-black bg-slate-950/80 backdrop-blur-sm text-[#f59e0b] border border-[#f59e0b]/40 px-4 py-2 rounded-2xl tabular-nums">
             מק״ט {currentProduct.sku} · {currentIndex + 1} / {totalProducts}
           </div>
         </div>
       </header>
 
-      {/* Main 1920x1080 Kiosk Focal Stage — Smooth 700ms crossfade + 120ms staggered children */}
+      {/* Main 1920x1080 Kiosk Focal Stage — Semi-transparent blurred glass over continuous video */}
       <main
         key={slideKey}
-        className="flex-1 px-6 lg:px-10 py-4 lg:py-6 grid grid-cols-12 gap-5 lg:gap-8 items-stretch min-h-0 overflow-hidden animate-in fade-in duration-700"
+        className="relative z-10 flex-1 px-6 lg:px-10 py-4 lg:py-5 grid grid-cols-12 gap-5 lg:gap-7 items-stretch min-h-0 overflow-hidden bg-[#0f172a]/65 backdrop-blur-md animate-in fade-in duration-700"
       >
         {/* Product Details & Rotating Segmented Slogans (8 Columns) */}
-        <div className="col-span-8 flex flex-col justify-between gap-3 lg:gap-5 min-h-0">
+        <div className="col-span-8 flex flex-col justify-between gap-2.5 lg:gap-3.5 min-h-0 overflow-hidden">
           <div
-            className="animate-kiosk-stagger space-y-2.5 lg:space-y-3"
+            className="animate-kiosk-stagger shrink-0 space-y-2"
             style={{ animationDelay: "0ms" }}
           >
             <div className="flex items-center gap-3 flex-wrap">
@@ -246,24 +278,27 @@ function Kiosk1920SlideStage({
                 {currentProduct.category}
               </span>
               {currentProduct.brand && (
-                <span className="rounded-xl bg-slate-800 border border-slate-700 text-slate-200 px-3.5 py-1 text-xs lg:text-sm font-bold">
+                <span className="rounded-xl bg-slate-900/75 backdrop-blur-sm border border-white/15 text-slate-200 px-3.5 py-1 text-xs lg:text-sm font-bold">
                   {currentProduct.brand}
                 </span>
               )}
-              <span className="rounded-xl bg-[#047857] text-white px-4 py-1 text-xs lg:text-sm font-black">
+              <span className="rounded-xl bg-[#047857]/90 text-white px-4 py-1 text-xs lg:text-sm font-black">
                 זמין לאיסוף מיידי בדלפק הקבלנים
               </span>
             </div>
 
-            {/* Headline scaled for 16:9 widescreen displays (1280x720 up to 1920x1080 / 4K) */}
-            <h2 className="text-4xl lg:text-5xl xl:text-[4.5rem] 2xl:text-[5.5rem] font-black text-white leading-[1.06] tracking-tight line-clamp-2">
+            {/* Headline scaled for 16:9 widescreen displays without crowding lower blocks */}
+            <h2 className="text-3xl lg:text-4xl xl:text-[3.25rem] 2xl:text-[4rem] font-black text-white leading-[1.08] tracking-tight line-clamp-2">
               {currentProduct.name}
             </h2>
           </div>
 
-          {/* Highlighted concise marketing phrase with Amber numeric highlights */}
-          <div className="animate-kiosk-stagger min-h-0" style={{ animationDelay: "120ms" }}>
-            <p className="text-xl lg:text-2xl xl:text-3xl font-bold text-slate-200 leading-snug mb-3 lg:mb-4 line-clamp-2">
+          {/* Highlighted concise marketing phrase + Slogan Overlay (bounded flex slot, never hidden by cards below) */}
+          <div
+            className="animate-kiosk-stagger flex-1 min-h-0 flex flex-col justify-center gap-2 lg:gap-2.5 overflow-hidden"
+            style={{ animationDelay: "120ms" }}
+          >
+            <p className="text-lg lg:text-xl xl:text-2xl font-bold text-slate-100 leading-snug line-clamp-2 shrink-0">
               {highlightNumbersAndUnits(marketingPhrase)}
             </p>
 
@@ -271,10 +306,10 @@ function Kiosk1920SlideStage({
             <ProductMarketingSloganOverlay product={currentProduct} variant="kiosk" />
           </div>
 
-          {/* 3 Animated Count-Up Chips (כיסוי / זמן ייבוש / אריזה) — Zero Prices */}
-          <div className="grid grid-cols-3 gap-3.5 lg:gap-4 items-stretch pt-1">
+          {/* 3 Animated Count-Up Chips (כיסוי / זמן ייבוש / אריזה) — Anchored shrink-0 bottom row, Zero Overlap */}
+          <div className="shrink-0 grid grid-cols-3 gap-3 lg:gap-4 items-stretch relative z-10">
             <div
-              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-[#f59e0b]/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              className="relative overflow-hidden rounded-3xl bg-slate-900/70 backdrop-blur-md border border-white/15 border-t-2 border-t-[#f59e0b]/80 p-3.5 lg:p-4 flex items-center gap-3 lg:gap-3.5 animate-kiosk-chip"
               style={
                 {
                   "--chip-enter-delay": "180ms",
@@ -282,19 +317,21 @@ function Kiosk1920SlideStage({
                 } as CSSProperties
               }
             >
-              <span className="size-11 lg:size-12 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#f59e0b] flex items-center justify-center shrink-0">
-                <Ruler className="size-5 lg:size-6" />
+              <span className="size-10 lg:size-11 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Ruler className="size-5" />
               </span>
               <div className="min-w-0">
-                <span className="text-xs font-bold text-slate-400 block">כיסוי מוערך</span>
-                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-[11px] lg:text-xs font-bold text-slate-300 block">
+                  כיסוי מוערך
+                </span>
+                <span className="text-base lg:text-lg xl:text-xl font-black text-white tabular-nums truncate block">
                   {coverageDisplay}
                 </span>
               </div>
             </div>
 
             <div
-              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-emerald-500/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              className="relative overflow-hidden rounded-3xl bg-slate-900/70 backdrop-blur-md border border-white/15 border-t-2 border-t-emerald-400/80 p-3.5 lg:p-4 flex items-center gap-3 lg:gap-3.5 animate-kiosk-chip"
               style={
                 {
                   "--chip-enter-delay": "320ms",
@@ -302,19 +339,21 @@ function Kiosk1920SlideStage({
                 } as CSSProperties
               }
             >
-              <span className="size-11 lg:size-12 rounded-2xl bg-[#047857]/20 border border-[#047857]/50 text-emerald-300 flex items-center justify-center shrink-0">
-                <Droplets className="size-5 lg:size-6" />
+              <span className="size-10 lg:size-11 rounded-2xl bg-[#047857]/25 border border-[#047857]/60 text-emerald-300 flex items-center justify-center shrink-0">
+                <Droplets className="size-5" />
               </span>
               <div className="min-w-0">
-                <span className="text-xs font-bold text-slate-400 block">זמן ייבוש / עבודה</span>
-                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-[11px] lg:text-xs font-bold text-slate-300 block">
+                  זמן ייבוש / עבודה
+                </span>
+                <span className="text-base lg:text-lg xl:text-xl font-black text-white tabular-nums truncate block">
                   {dryingDisplay}
                 </span>
               </div>
             </div>
 
             <div
-              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-[#f59e0b]/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              className="relative overflow-hidden rounded-3xl bg-slate-900/70 backdrop-blur-md border border-white/15 border-t-2 border-t-[#f59e0b]/80 p-3.5 lg:p-4 flex items-center gap-3 lg:gap-3.5 animate-kiosk-chip"
               style={
                 {
                   "--chip-enter-delay": "460ms",
@@ -322,12 +361,14 @@ function Kiosk1920SlideStage({
                 } as CSSProperties
               }
             >
-              <span className="size-11 lg:size-12 rounded-2xl bg-slate-800 border border-slate-600 text-[#f59e0b] flex items-center justify-center shrink-0">
-                <Package className="size-5 lg:size-6" />
+              <span className="size-10 lg:size-11 rounded-2xl bg-slate-800/90 border border-slate-600 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Package className="size-5" />
               </span>
               <div className="min-w-0">
-                <span className="text-xs font-bold text-slate-400 block">אריזה ומידה</span>
-                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-[11px] lg:text-xs font-bold text-slate-300 block">
+                  אריזה ומידה
+                </span>
+                <span className="text-base lg:text-lg xl:text-xl font-black text-white tabular-nums truncate block">
                   {weightDisplay}
                 </span>
               </div>
@@ -337,10 +378,10 @@ function Kiosk1920SlideStage({
 
         {/* Dedicated Ken Burns Photo Frame + Corner QR (4 Columns) */}
         <div
-          className="col-span-4 flex flex-col justify-between gap-5 min-h-0 animate-kiosk-stagger"
+          className="col-span-4 flex flex-col justify-between gap-4 min-h-0 animate-kiosk-stagger"
           style={{ animationDelay: "360ms" }}
         >
-          <div className="flex-1 rounded-3xl bg-white border-4 border-slate-800 shadow-2xl overflow-hidden flex items-center justify-center p-6 min-h-0">
+          <div className="flex-1 rounded-3xl bg-white/95 border-4 border-white/20 shadow-2xl overflow-hidden flex items-center justify-center p-5 min-h-0">
             <img
               src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
               alt={currentProduct.name}
@@ -355,25 +396,25 @@ function Kiosk1920SlideStage({
             />
           </div>
 
-          <div className="rounded-3xl bg-slate-900/95 border border-slate-700/80 p-5 flex items-center justify-between gap-4 shrink-0">
-            <div className="space-y-1.5 text-right">
+          <div className="rounded-3xl bg-slate-900/75 backdrop-blur-md border border-white/15 p-4 lg:p-5 flex items-center justify-between gap-4 shrink-0">
+            <div className="space-y-1 text-right">
               <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#f59e0b]">
                 <QrCode className="size-4" />
                 <span>סרוק מהמדף למפרט והזמנה</span>
               </span>
-              <p className="text-base font-black text-white leading-tight">
+              <p className="text-sm lg:text-base font-black text-white leading-tight">
                 מחשבון מ״ר + הזמנה לליקוט בדלפק
               </p>
-              <p className="text-xs text-slate-400 font-mono">
+              <p className="text-xs text-slate-300 font-mono">
                 {selectedScreen} · {slideDurationSec} שנ׳
               </p>
             </div>
 
             <div className="rounded-2xl bg-white p-2.5 shadow-xl shrink-0">
               {isClient ? (
-                <QRCodeSVG value={qrUrl} size={124} level="Q" includeMargin={false} />
+                <QRCodeSVG value={qrUrl} size={116} level="Q" includeMargin={false} />
               ) : (
-                <div className="size-[124px] rounded-xl bg-slate-100 flex items-center justify-center">
+                <div className="size-[116px] rounded-xl bg-slate-100 flex items-center justify-center">
                   <QrCode className="size-10 text-slate-400" />
                 </div>
               )}
@@ -469,6 +510,7 @@ export function LobbyTvView({
   }
 
   if (mode === "widescreen") {
+    const widescreenAmbientVideo = resolveAmbientVideoSrc(currentProduct);
     return (
       <div
         dir="rtl"
@@ -476,7 +518,25 @@ export function LobbyTvView({
           isKiosk ? "cursor-none" : ""
         }`}
       >
-        <header className="w-full px-8 py-3.5 flex items-center justify-between border-b border-white/10 bg-[#0f172a]/95 backdrop-blur-md shadow-lg shrink-0">
+        <video
+          key={widescreenAmbientVideo}
+          src={widescreenAmbientVideo}
+          poster="/saban-builders.jpg"
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
+          onError={(e) => {
+            const el = e.currentTarget;
+            if (!el.src.includes("/videos/saban-builders.mp4")) {
+              el.src = "/videos/saban-builders.mp4";
+            }
+          }}
+          className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-45 scale-[1.03] z-0"
+        />
+
+        <header className="relative z-10 w-full px-8 py-3.5 flex items-center justify-between border-b border-white/15 bg-[#0f172a]/70 backdrop-blur-md shadow-lg shrink-0">
           <div className="flex items-center gap-5">
             <SabanLogo size="md" showTagline={true} />
           </div>
@@ -524,13 +584,13 @@ export function LobbyTvView({
               </>
             )}
 
-            <div className="text-left font-mono text-xs font-bold bg-black text-[#f59e0b] border border-[#f59e0b]/30 px-3 py-1.5 rounded-xl tabular-nums">
+            <div className="text-left font-mono text-xs font-bold bg-black/80 text-[#f59e0b] border border-[#f59e0b]/30 px-3 py-1.5 rounded-xl tabular-nums">
               {products.length > 0 ? `${currentIndex + 1} / ${products.length}` : "—"}
             </div>
           </div>
         </header>
 
-        <div className="w-full h-1.5 bg-slate-800 overflow-hidden shrink-0">
+        <div className="relative z-10 w-full h-1.5 bg-slate-800/80 overflow-hidden shrink-0">
           <div
             className="h-full bg-gradient-to-r from-[#f59e0b] via-amber-400 to-[#047857] transition-all duration-100 ease-linear"
             style={{ width: `${progress}%` }}
@@ -538,7 +598,7 @@ export function LobbyTvView({
         </div>
 
         {(!currentProduct || isLoading) && (
-          <main className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#0f172a]">
+          <main className="relative z-10 flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#0f172a]/70 backdrop-blur-md">
             <div className="size-20 rounded-3xl bg-[#f59e0b]/10 text-[#f59e0b] flex items-center justify-center animate-pulse mb-6 border border-[#f59e0b]/30">
               <Package className="size-10" />
             </div>
@@ -549,10 +609,10 @@ export function LobbyTvView({
         {currentProduct && !isLoading && (
           <main
             key={currentProduct.sku + "-" + currentIndex}
-            className={`flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${currentTransition.className} relative bg-[#0f172a]`}
+            className={`relative z-10 flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${currentTransition.className} bg-[#0f172a]/65 backdrop-blur-md`}
           >
-            <div className="col-span-8 flex flex-col justify-between rounded-3xl border border-white/10 bg-[#121B2B] p-7 shadow-2xl relative overflow-hidden text-white">
-              <div className="flex items-center justify-between gap-4">
+            <div className="col-span-8 flex flex-col justify-between gap-4 rounded-3xl border border-white/15 bg-[#121B2B]/70 backdrop-blur-md p-6 lg:p-7 shadow-2xl relative overflow-hidden text-white min-h-0">
+              <div className="shrink-0 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 text-xs text-slate-300">
                   <span className="font-bold text-[#f59e0b]">{currentProduct.category}</span>
                   <span>·</span>
@@ -564,8 +624,8 @@ export function LobbyTvView({
                 </span>
               </div>
 
-              <div className="my-auto grid grid-cols-12 gap-7 items-center py-3">
-                <div className="col-span-5 flex items-center justify-center p-6 rounded-2xl bg-white border border-white/10 shadow-2xl min-h-[280px] overflow-hidden">
+              <div className="flex-1 min-h-0 grid grid-cols-12 gap-6 items-center py-2 overflow-hidden">
+                <div className="col-span-5 flex items-center justify-center p-5 rounded-2xl bg-white/95 border border-white/20 shadow-2xl h-full max-h-[270px] overflow-hidden">
                   <img
                     src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
                     alt={currentProduct.name}
@@ -576,17 +636,17 @@ export function LobbyTvView({
                         target.src = "/assets/product-adhesive-bag.jpg";
                       }
                     }}
-                    className="max-h-[260px] w-auto object-contain animate-kiosk-ken-burns"
+                    className="max-h-[230px] w-auto object-contain animate-kiosk-ken-burns"
                   />
                 </div>
 
-                <div className="col-span-7 space-y-4">
-                  <h2 className="text-3xl lg:text-4xl font-black text-white leading-tight">
+                <div className="col-span-7 flex flex-col justify-center gap-3 min-h-0 overflow-hidden">
+                  <h2 className="text-2xl lg:text-3xl xl:text-4xl font-black text-white leading-tight line-clamp-2 shrink-0">
                     {currentProduct.name}
                   </h2>
 
                   {currentProduct.slangKeywords && (
-                    <p className="text-sm text-slate-300 leading-relaxed line-clamp-2">
+                    <p className="text-sm text-slate-200 leading-relaxed line-clamp-2 shrink-0">
                       {currentProduct.slangKeywords}
                     </p>
                   )}
@@ -596,22 +656,22 @@ export function LobbyTvView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/10">
-                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
-                  <span className="text-xs text-slate-400 block">יחידה ומשקל</span>
+              <div className="shrink-0 grid grid-cols-3 gap-3 pt-3 border-t border-white/15 relative z-10">
+                <div className="rounded-2xl bg-[#0f172a]/70 backdrop-blur-md border border-white/15 p-3 text-center">
+                  <span className="text-xs text-slate-300 block">יחידה ומשקל</span>
                   <span className="text-base font-black text-white tabular-nums">
                     {currentProduct.unitLabel}
                     {currentProduct.unitWeightKg ? ` · ${currentProduct.unitWeightKg} ק״ג` : ""}
                   </span>
                 </div>
-                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
-                  <span className="text-xs text-slate-400 block">סיווג פקדון</span>
+                <div className="rounded-2xl bg-[#0f172a]/70 backdrop-blur-md border border-white/15 p-3 text-center">
+                  <span className="text-xs text-slate-300 block">סיווג פקדון</span>
                   <span className="text-base font-black text-white truncate block">
                     {currentProduct.deposit || "ללא"}
                   </span>
                 </div>
-                <div className="rounded-2xl bg-[#0f172a]/80 border border-white/10 p-3 text-center">
-                  <span className="text-xs text-slate-400 block">מחסן איסוף</span>
+                <div className="rounded-2xl bg-[#0f172a]/70 backdrop-blur-md border border-white/15 p-3 text-center">
+                  <span className="text-xs text-slate-300 block">מחסן איסוף</span>
                   <span className="text-base font-black text-white truncate block">
                     {currentProduct.preferredWarehouse}
                   </span>
@@ -619,7 +679,7 @@ export function LobbyTvView({
               </div>
             </div>
 
-            <div className="col-span-4 flex flex-col justify-between rounded-3xl border border-white/10 bg-[#0f172a] p-7 text-center text-white">
+            <div className="col-span-4 flex flex-col justify-between rounded-3xl border border-white/15 bg-[#0f172a]/70 backdrop-blur-md p-7 text-center text-white">
               <div className="space-y-2">
                 <h3 className="text-2xl font-black text-white">סרוק עכשיו למפרט מלא</h3>
                 <p className="text-xs text-slate-400">
@@ -642,7 +702,7 @@ export function LobbyTvView({
                 </span>
               </div>
 
-              <div className="rounded-2xl bg-[#121B2B] border border-white/10 p-3.5 text-right flex items-center justify-between gap-3">
+              <div className="rounded-2xl bg-[#121B2B]/75 backdrop-blur-md border border-white/15 p-3.5 text-right flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <NoaAvatar size={36} showOnlineStatus={true} />
                   <div>
@@ -667,7 +727,7 @@ export function LobbyTvView({
           </main>
         )}
 
-        <footer className="w-full px-8 py-2.5 bg-[#070D18] text-slate-300 border-t border-white/10 flex items-center justify-between text-xs shrink-0">
+        <footer className="relative z-10 w-full px-8 py-2.5 bg-[#070D18]/75 backdrop-blur-md text-slate-300 border-t border-white/15 flex items-center justify-between text-xs shrink-0">
           <span className="font-bold text-white">
             ח. סבן (1994) בע״מ • סניף החרש 10: 09-7402575 • סניף התלמיד 6: 09-7602010
           </span>
