@@ -61,6 +61,38 @@ export function normalizeMediaUrl(rawUrl: string | undefined | null): string {
   return "";
 }
 
+/**
+ * Normalizes video URLs (local /videos/*.mp4, direct MP4/WebM URLs, or Google Drive links)
+ * without appending image-resizing parameters like `=w1200`.
+ */
+export function normalizeVideoUrl(rawUrl: string | undefined | null): string {
+  if (!rawUrl) return "";
+  const url = String(rawUrl).trim();
+  if (!url) return "";
+
+  if (url.startsWith("/")) {
+    return url;
+  }
+
+  if (url.includes("drive.google.com")) {
+    const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (fileMatch && fileMatch[1]) {
+      return `https://lh3.googleusercontent.com/d/${fileMatch[1]}`;
+    }
+
+    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (idMatch && idMatch[1]) {
+      return `https://lh3.googleusercontent.com/d/${idMatch[1]}`;
+    }
+  }
+
+  if (url.startsWith("http://") || url.startsWith("https://")) {
+    return url;
+  }
+
+  return "";
+}
+
 export function isMediaFlagActive(raw: unknown): boolean {
   if (raw === true || raw === 1) return true;
   if (raw === false || raw === 0 || raw === null || raw === undefined) return false;

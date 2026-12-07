@@ -51,6 +51,10 @@ export interface Product {
   companions?: Companion[];
   displayDuration?: number;
   isActive?: boolean;
+  signageCardType?: "product" | "product_of_month" | "promo";
+  promoLabel?: string;
+  promoDetails?: string;
+  customHeadline?: string;
 }
 
 export interface SegmentedMarketingSlogan {

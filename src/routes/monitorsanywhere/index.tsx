@@ -1,19 +1,25 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { FullScreenVideoPlayer } from "@/components/signage/FullScreenVideoPlayer";
 import { LobbyTvView } from "@/components/signage/LobbyTvView";
 import { getLobbyProducts } from "@/lib/lobby.functions";
 import { isMediaWithinSchedule, type MediaRepoItem } from "@/lib/media-repo";
-import { isValidKioskProduct, type Product } from "@/lib/sku";
 import {
-  DEFAULT_LOBBY_VIDEOS,
-  DEFAULT_VIDEO_SETTINGS,
-  getStoredVideoSettings,
-  getStoredVideos,
-  preloadVideo,
-} from "@/lib/videoLibrary";
-import type { LobbyVideoItem, VideoLibrarySettings } from "@/types/video";
+  buildSignagePlaylist,
+  DEFAULT_SIGNAGE_STUDIO_CONFIG,
+  getStoredSignageStudioConfig,
+  mergeSignageStudioConfig,
+  resolveEnterTransitionClass,
+  resolveExitTransitionClass,
+  saveStoredSignageStudioConfig,
+  SIGNAGE_STUDIO_CHANNEL,
+  toVideoLibrarySettings,
+  type SignageStudioConfig,
+} from "@/lib/signageConfig";
+import { isValidKioskProduct, type Product } from "@/lib/sku";
+import { DEFAULT_LOBBY_VIDEOS, preloadVideo } from "@/lib/videoLibrary";
+import type { LobbyVideoItem } from "@/types/video";
 
 type MonitorsAnywhereSearch = {
   screen?: string;
@@ -28,7 +34,7 @@ function parsePositiveInt(val: unknown): number | undefined {
   return Math.floor(num);
 }
 
-export const Route = createFileRoute("/monitorsanywhere")({
+export const Route = createFileRoute("/monitorsanywhere/")({
   validateSearch: (search: Record<string, unknown>): MonitorsAnywhereSearch => {
     const branch =
       search["branch"] === "harash" || search["branch"] === "hatalmid"
@@ -80,7 +86,10 @@ export const Route = createFileRoute("/monitorsanywhere")({
   component: MonitorsAnywhereSignagePage,
 });
 
-function buildMediaRepoVideos(mediaItems: MediaRepoItem[]): LobbyVideoItem[] {
+function buildMediaRepoVideos(
+  mediaItems: MediaRepoItem[],
+  defaultDurationSec: number,
+): LobbyVideoItem[] {
   const active = mediaItems.filter((m) => isMediaWithinSchedule(m));
   const out: LobbyVideoItem[] = [];
 
@@ -98,7 +107,7 @@ function buildMediaRepoVideos(mediaItems: MediaRepoItem[]): LobbyVideoItem[] {
       category: "תדמית ומיתוג",
       videoSrc: url,
       posterSrc: "/saban-builders.jpg",
-      durationSec: 12,
+      durationSec: defaultDurationSec || 12,
       branch: "סניף החרש 10 & התלמיד 6",
       enabled: true,
       sourceType: url.includes("drive.google.com") ? "drive" : "local",
@@ -123,35 +132,84 @@ function MonitorsAnywhereSignagePage() {
   );
   const [isLoading, setIsLoading] = useState<boolean>(!loaderData?.products?.length);
 
+  const [studioConfig, setStudioConfig] = useState<SignageStudioConfig>(
+    DEFAULT_SIGNAGE_STUDIO_CONFIG,
+  );
   const [currentIndex, setCurrentIndex] = useState<number>(0);
+  const [isExitingSlide, setIsExitingSlide] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
   const [consecutiveProductCount, setConsecutiveProductCount] = useState<number>(0);
   const [isCommercialActive, setIsCommercialActive] = useState<boolean>(false);
   const [activeCommercialVideo, setActiveCommercialVideo] = useState<LobbyVideoItem | null>(null);
   const [commercialIndex, setCommercialIndex] = useState<number>(0);
-
-  const [videoSettings, setVideoSettings] = useState<VideoLibrarySettings>({
-    ...DEFAULT_VIDEO_SETTINGS,
-    enableVideoInterludes: true,
-    videoAudioMuted: true,
-    autoSkipWhenEnded: true,
-    aspectMode: "cover",
-  });
-  const [storedVideos, setStoredVideos] = useState<LobbyVideoItem[]>(DEFAULT_LOBBY_VIDEOS);
   const [isClient, setIsClient] = useState<boolean>(false);
+
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isTransitioningRef = useRef<boolean>(false);
+
+  // Hydrate studio config from localStorage, /api/signage-config, and BroadcastChannel
+  const fetchRemoteStudioConfig = useCallback(async () => {
+    try {
+      const res = await fetch("/api/signage-config");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        success?: boolean;
+        config?: Partial<SignageStudioConfig>;
+      };
+      if (data.success && data.config) {
+        setStudioConfig((prev) => {
+          const remoteTime = Date.parse(data.config?.updatedAt || "") || 0;
+          const localTime = Date.parse(prev.updatedAt || "") || 0;
+          if (
+            remoteTime >= localTime ||
+            prev.updatedAt === DEFAULT_SIGNAGE_STUDIO_CONFIG.updatedAt
+          ) {
+            const merged = mergeSignageStudioConfig(data.config);
+            saveStoredSignageStudioConfig(merged);
+            return merged;
+          }
+          return prev;
+        });
+      }
+    } catch {
+      // Offline / network fallback keeps local config active
+    }
+  }, []);
 
   useEffect(() => {
     setIsClient(true);
-    const savedSettings = getStoredVideoSettings();
-    setVideoSettings({
-      ...savedSettings,
-      enableVideoInterludes: true,
-      videoAudioMuted: true,
-      autoSkipWhenEnded: true,
-      ...(search.interval !== undefined ? { videoIntervalSlides: search.interval } : {}),
-    });
-    setStoredVideos(getStoredVideos());
-  }, [search.interval]);
+    const localCfg = getStoredSignageStudioConfig();
+    setStudioConfig(localCfg);
+    void fetchRemoteStudioConfig();
+
+    let channel: BroadcastChannel | null = null;
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel(SIGNAGE_STUDIO_CHANNEL);
+      channel.onmessage = (event: MessageEvent) => {
+        const msg = event.data as { type?: string; config?: SignageStudioConfig };
+        if (msg?.type === "config_updated" && msg.config) {
+          setStudioConfig(mergeSignageStudioConfig(msg.config));
+        }
+      };
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key && e.key.includes("saban_monitorsanywhere_studio")) {
+        setStudioConfig(getStoredSignageStudioConfig());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+
+    const cfgSyncTimer = setInterval(() => {
+      void fetchRemoteStudioConfig();
+    }, 45_000);
+
+    return () => {
+      channel?.close();
+      window.removeEventListener("storage", onStorage);
+      clearInterval(cfgSyncTimer);
+    };
+  }, [fetchRemoteStudioConfig]);
 
   const fetchLiveFeed = useCallback(async () => {
     try {
@@ -215,8 +273,8 @@ function MonitorsAnywhereSignagePage() {
     };
   }, [isClient]);
 
-  // Curated 24/7 signage product rotation
-  const signageProducts = useMemo(() => {
+  // Base valid signage products scoped by branch
+  const baseSignageProducts = useMemo(() => {
     const branchScoped =
       branchFilter === "all" ? products : products.filter((p) => p.branchType === branchFilter);
     const pool = branchScoped.length > 0 ? branchScoped : products;
@@ -227,26 +285,50 @@ function MonitorsAnywhereSignagePage() {
     return pool;
   }, [products, branchFilter]);
 
+  // Assembled 24/7 playlist incorporating Product of the Month, Promo Cards, durations, and videoUrl overrides
+  const signageProducts = useMemo(() => {
+    return buildSignagePlaylist(baseSignageProducts, studioConfig);
+  }, [baseSignageProducts, studioConfig]);
+
   useEffect(() => {
     if (signageProducts.length > 0 && currentIndex >= signageProducts.length) {
       setCurrentIndex(0);
     }
   }, [signageProducts.length, currentIndex]);
 
+  const videoSettings = useMemo(() => {
+    const base = toVideoLibrarySettings(studioConfig);
+    return {
+      ...base,
+      ...(search.interval !== undefined ? { videoIntervalSlides: search.interval } : {}),
+    };
+  }, [studioConfig, search.interval]);
+
   const activeVideos = useMemo(() => {
-    const sheetVideos = buildMediaRepoVideos(mediaItems);
-    const enabledLocal = storedVideos.filter((v) => v.enabled);
-    const combined = [...sheetVideos, ...enabledLocal];
+    const sheetVideos = buildMediaRepoVideos(mediaItems, studioConfig.videoDurationSec);
+    const studioLocalVideos = (studioConfig.videos || [])
+      .filter((v) => v.enabled)
+      .map((v) => ({
+        ...v,
+        durationSec: v.durationSec || studioConfig.videoDurationSec || 12,
+      }));
+    const combined = [...studioLocalVideos, ...sheetVideos];
     return combined.length > 0 ? combined : DEFAULT_LOBBY_VIDEOS;
-  }, [mediaItems, storedVideos]);
+  }, [mediaItems, studioConfig.videos, studioConfig.videoDurationSec]);
 
   const currentProduct: Product | undefined = useMemo(() => {
     if (!signageProducts.length) return products[0];
     return signageProducts[currentIndex] ?? signageProducts[0];
   }, [signageProducts, products, currentIndex]);
 
-  const slideDurationSec = search.duration || currentProduct?.displayDuration || 25;
+  const slideDurationSec =
+    search.duration || currentProduct?.displayDuration || studioConfig.productDurationSec || 20;
   const videoIntervalSlides = search.interval || videoSettings.videoIntervalSlides || 3;
+
+  // Compute current Enter or Exit CSS animation class
+  const activeTransitionClass = isExitingSlide
+    ? resolveExitTransitionClass(studioConfig.exitEffect, currentIndex)
+    : resolveEnterTransitionClass(studioConfig.enterEffect, currentIndex);
 
   // Preload next slide image & upcoming commercial video for stutter-free 24/7 transitions
   useEffect(() => {
@@ -267,7 +349,7 @@ function MonitorsAnywhereSignagePage() {
     }
   }, [signageProducts, currentIndex, activeVideos, commercialIndex]);
 
-  // 24/7 Unattended Slide + Video Interlude Engine
+  // 24/7 Unattended Slide + Exit/Enter Transition + MP4 Interlude Engine
   useEffect(() => {
     if (isCommercialActive || !signageProducts.length) {
       return;
@@ -277,32 +359,56 @@ function MonitorsAnywhereSignagePage() {
     const stepIncrement = (tickMs / (slideDurationSec * 1000)) * 100;
 
     const timer = setInterval(() => {
+      if (isTransitioningRef.current) return;
+
       setProgress((prev) => {
         if (prev >= 100) {
-          setConsecutiveProductCount((oldCount) => {
-            const nextCount = oldCount + 1;
-            if (nextCount >= videoIntervalSlides && activeVideos.length > 0) {
-              const selectedVid = activeVideos[commercialIndex % activeVideos.length]!;
-              setActiveCommercialVideo(selectedVid);
-              setIsCommercialActive(true);
-              setCommercialIndex((idx) => idx + 1);
-              return 0;
-            }
-            return nextCount;
-          });
-          setCurrentIndex((idx) => (idx + 1) % signageProducts.length);
-          return 0;
+          isTransitioningRef.current = true;
+          setIsExitingSlide(true);
+
+          exitTimerRef.current = setTimeout(() => {
+            setIsExitingSlide(false);
+            isTransitioningRef.current = false;
+
+            setConsecutiveProductCount((oldCount) => {
+              const nextCount = oldCount + 1;
+              if (
+                videoSettings.enableVideoInterludes &&
+                nextCount >= videoIntervalSlides &&
+                activeVideos.length > 0
+              ) {
+                const selectedVid = activeVideos[commercialIndex % activeVideos.length]!;
+                setActiveCommercialVideo(selectedVid);
+                setIsCommercialActive(true);
+                setCommercialIndex((idx) => idx + 1);
+                return 0;
+              }
+              return nextCount;
+            });
+            setCurrentIndex((idx) => (idx + 1) % signageProducts.length);
+            setProgress(0);
+          }, 440);
+
+          return 100;
         }
         return prev + stepIncrement;
       });
     }, tickMs);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (exitTimerRef.current) {
+        clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+      isTransitioningRef.current = false;
+    };
   }, [
     isCommercialActive,
     slideDurationSec,
     signageProducts.length,
     videoIntervalSlides,
+    videoSettings.enableVideoInterludes,
     activeVideos,
     commercialIndex,
   ]);
@@ -311,6 +417,8 @@ function MonitorsAnywhereSignagePage() {
     setIsCommercialActive(false);
     setActiveCommercialVideo(null);
     setProgress(0);
+    setIsExitingSlide(false);
+    isTransitioningRef.current = false;
   }, []);
 
   return (
@@ -341,6 +449,8 @@ function MonitorsAnywhereSignagePage() {
         consecutiveProductCount={consecutiveProductCount}
         videoSettings={videoSettings}
         whatsappNumber={whatsappNumber}
+        transitionClassName={activeTransitionClass}
+        autoplayProductVideo={studioConfig.autoplayProductVideo}
         onTogglePause={() => {}}
         onPrev={() => {}}
         onNext={() => {}}

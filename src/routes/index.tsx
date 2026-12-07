@@ -639,6 +639,15 @@ export function Index() {
               <Sparkles className="size-3.5 text-[#f59e0b]" />
               <span>העשרת ידע AI</span>
             </Link>
+
+            <Link
+              to="/monitorsanywhere/admin"
+              className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800/80 text-slate-200 hover:text-white hover:bg-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              title="סטודיו ניהול מאחורי הקלעים לשילוט MonitorsAnywhere"
+            >
+              <Tv className="size-3.5 text-[#f59e0b]" />
+              <span>סטודיו שילוט</span>
+            </Link>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">

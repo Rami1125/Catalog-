@@ -27,6 +27,7 @@ import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "reac
 import { SabanLogo } from "@/components/brand/SabanLogo";
 import { NoaAvatar } from "@/components/noa/NoaAvatar";
 import { ProductMarketingSloganOverlay } from "@/components/signage/ProductMarketingSloganOverlay";
+import { SlideProductMediaStage } from "@/components/signage/SlideProductMediaStage";
 import { Button } from "@/components/ui/button";
 import { whatsappLink } from "@/lib/counter-dispatch";
 import { extractKioskMarketingPhrase, type Product } from "@/lib/sku";
@@ -73,6 +74,8 @@ interface LobbyTvViewProps {
   consecutiveProductCount: number;
   videoSettings: VideoLibrarySettings;
   whatsappNumber?: string;
+  transitionClassName?: string;
+  autoplayProductVideo?: boolean;
   onTogglePause: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -165,6 +168,8 @@ function Kiosk1920SlideStage({
   selectedScreen,
   isClient,
   qrUrl,
+  transitionClassName,
+  autoplayProductVideo = true,
 }: {
   currentProduct: Product;
   currentIndex: number;
@@ -174,8 +179,12 @@ function Kiosk1920SlideStage({
   selectedScreen: string;
   isClient: boolean;
   qrUrl: string;
+  transitionClassName?: string;
+  autoplayProductVideo?: boolean;
 }) {
   const slideKey = `${currentProduct.sku}-${currentIndex}`;
+  const isProductOfMonth = currentProduct.signageCardType === "product_of_month";
+  const isPromoCard = currentProduct.signageCardType === "promo";
   const marketingPhrase = useMemo(
     () => extractKioskMarketingPhrase(currentProduct),
     [currentProduct],
@@ -265,7 +274,9 @@ function Kiosk1920SlideStage({
       {/* Main 1920x1080 Kiosk Focal Stage — Semi-transparent blurred glass over continuous video */}
       <main
         key={slideKey}
-        className="relative z-10 flex-1 px-6 lg:px-10 py-4 lg:py-5 grid grid-cols-12 gap-5 lg:gap-7 items-stretch min-h-0 overflow-hidden bg-[#0f172a]/65 backdrop-blur-md animate-in fade-in duration-700"
+        className={`relative z-10 flex-1 px-6 lg:px-10 py-4 lg:py-5 grid grid-cols-12 gap-5 lg:gap-7 items-stretch min-h-0 overflow-hidden bg-[#0f172a]/65 backdrop-blur-md ${
+          transitionClassName || "animate-in fade-in duration-700"
+        }`}
       >
         {/* Product Details & Rotating Segmented Slogans (8 Columns) */}
         <div className="col-span-8 flex flex-col justify-between gap-2.5 lg:gap-3.5 min-h-0 overflow-hidden">
@@ -274,6 +285,18 @@ function Kiosk1920SlideStage({
             style={{ animationDelay: "0ms" }}
           >
             <div className="flex items-center gap-3 flex-wrap">
+              {(isProductOfMonth || isPromoCard) && (
+                <span
+                  className={`rounded-xl px-4 py-1 text-xs lg:text-sm font-black shadow-sm ${
+                    isProductOfMonth
+                      ? "bg-gradient-to-l from-amber-400 to-amber-500 text-slate-950"
+                      : "bg-emerald-500 text-slate-950"
+                  }`}
+                >
+                  {currentProduct.promoLabel ||
+                    (isProductOfMonth ? "מוצר החודש · בחירת המקצוענים" : "מוצר במבצע")}
+                </span>
+              )}
               <span className="rounded-xl bg-[#f59e0b] text-[#0f172a] px-3.5 py-1 text-xs lg:text-sm font-black">
                 {currentProduct.category}
               </span>
@@ -283,13 +306,13 @@ function Kiosk1920SlideStage({
                 </span>
               )}
               <span className="rounded-xl bg-[#047857]/90 text-white px-4 py-1 text-xs lg:text-sm font-black">
-                זמין לאיסוף מיידי בדלפק הקבלנים
+                {currentProduct.promoDetails || "זמין לאיסוף מיידי בדלפק הקבלנים"}
               </span>
             </div>
 
             {/* Headline scaled for 16:9 widescreen displays without crowding lower blocks */}
             <h2 className="text-3xl lg:text-4xl xl:text-[3.25rem] 2xl:text-[4rem] font-black text-white leading-[1.08] tracking-tight line-clamp-2">
-              {currentProduct.name}
+              {currentProduct.customHeadline || currentProduct.name}
             </h2>
           </div>
 
@@ -376,25 +399,16 @@ function Kiosk1920SlideStage({
           </div>
         </div>
 
-        {/* Dedicated Ken Burns Photo Frame + Corner QR (4 Columns) */}
+        {/* Dedicated Media Showcase (Auto-playing product videoUrl or Ken Burns Photo Frame) + Corner QR (4 Columns) */}
         <div
           className="col-span-4 flex flex-col justify-between gap-4 min-h-0 animate-kiosk-stagger"
           style={{ animationDelay: "360ms" }}
         >
-          <div className="flex-1 rounded-3xl bg-white/95 border-4 border-white/20 shadow-2xl overflow-hidden flex items-center justify-center p-5 min-h-0">
-            <img
-              src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
-              alt={currentProduct.name}
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const target = e.currentTarget;
-                if (!target.src.includes("/assets/product-adhesive-bag.jpg")) {
-                  target.src = "/assets/product-adhesive-bag.jpg";
-                }
-              }}
-              className="max-h-full max-w-full object-contain animate-kiosk-ken-burns"
-            />
-          </div>
+          <SlideProductMediaStage
+            product={currentProduct}
+            autoplayVideo={autoplayProductVideo}
+            variant="kiosk"
+          />
 
           <div className="rounded-3xl bg-slate-900/75 backdrop-blur-md border border-white/15 p-4 lg:p-5 flex items-center justify-between gap-4 shrink-0">
             <div className="space-y-1 text-right">
@@ -439,6 +453,8 @@ export function LobbyTvView({
   consecutiveProductCount,
   videoSettings,
   whatsappNumber = "972508860896",
+  transitionClassName,
+  autoplayProductVideo = true,
   onTogglePause,
   onPrev,
   onNext,
@@ -505,6 +521,8 @@ export function LobbyTvView({
         selectedScreen={selectedScreen}
         isClient={isClient}
         qrUrl={qrUrl}
+        {...(transitionClassName ? { transitionClassName } : {})}
+        autoplayProductVideo={autoplayProductVideo}
       />
     );
   }
@@ -609,11 +627,18 @@ export function LobbyTvView({
         {currentProduct && !isLoading && (
           <main
             key={currentProduct.sku + "-" + currentIndex}
-            className={`relative z-10 flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${currentTransition.className} bg-[#0f172a]/65 backdrop-blur-md`}
+            className={`relative z-10 flex-1 px-8 py-5 grid grid-cols-12 gap-7 items-stretch min-h-0 overflow-hidden ${
+              transitionClassName || currentTransition.className
+            } bg-[#0f172a]/65 backdrop-blur-md`}
           >
             <div className="col-span-8 flex flex-col justify-between gap-4 rounded-3xl border border-white/15 bg-[#121B2B]/70 backdrop-blur-md p-6 lg:p-7 shadow-2xl relative overflow-hidden text-white min-h-0">
               <div className="shrink-0 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 text-xs text-slate-300">
+                  {currentProduct.promoLabel && (
+                    <span className="font-black bg-amber-400 text-slate-950 px-2.5 py-0.5 rounded-lg">
+                      {currentProduct.promoLabel}
+                    </span>
+                  )}
                   <span className="font-bold text-[#f59e0b]">{currentProduct.category}</span>
                   <span>·</span>
                   <span>{currentProduct.preferredWarehouse}</span>
@@ -625,18 +650,11 @@ export function LobbyTvView({
               </div>
 
               <div className="flex-1 min-h-0 grid grid-cols-12 gap-6 items-center py-2 overflow-hidden">
-                <div className="col-span-5 flex items-center justify-center p-5 rounded-2xl bg-white/95 border border-white/20 shadow-2xl h-full max-h-[270px] overflow-hidden">
-                  <img
-                    src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
-                    alt={currentProduct.name}
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const target = e.currentTarget;
-                      if (!target.src.includes("/assets/product-adhesive-bag.jpg")) {
-                        target.src = "/assets/product-adhesive-bag.jpg";
-                      }
-                    }}
-                    className="max-h-[230px] w-auto object-contain animate-kiosk-ken-burns"
+                <div className="col-span-5 h-full max-h-[270px]">
+                  <SlideProductMediaStage
+                    product={currentProduct}
+                    autoplayVideo={autoplayProductVideo}
+                    variant="widescreen"
                   />
                 </div>
 
@@ -780,6 +798,13 @@ export function LobbyTvView({
                 <MonitorPlay className="size-3.5" />
                 <span>MonitorsAnywhere 24/7</span>
               </Link>
+              <Link
+                to="/monitorsanywhere/admin"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border border-amber-500/35 px-3 py-1.5 text-xs font-bold transition-colors"
+                title="סטודיו ניהול מאחורי הקלעים לשילוט MonitorsAnywhere"
+              >
+                <span>סטודיו ניהול</span>
+              </Link>
               <button
                 type="button"
                 onClick={() => {
@@ -819,18 +844,11 @@ export function LobbyTvView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
-            <div className="sm:col-span-5 flex items-center justify-center p-5 rounded-2xl bg-[#f8fafc] border border-slate-200 min-h-[240px]">
-              <img
-                src={currentProduct.image || "/assets/product-adhesive-bag.jpg"}
-                alt={currentProduct.name}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  const target = e.currentTarget;
-                  if (!target.src.includes("/assets/product-adhesive-bag.jpg")) {
-                    target.src = "/assets/product-adhesive-bag.jpg";
-                  }
-                }}
-                className="max-h-56 w-auto object-contain"
+            <div className="sm:col-span-5">
+              <SlideProductMediaStage
+                product={currentProduct}
+                autoplayVideo={autoplayProductVideo}
+                variant="tv"
               />
             </div>
 

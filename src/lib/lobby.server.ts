@@ -7,6 +7,7 @@ import {
   isMediaFlagActive,
   isMediaWithinSchedule,
   normalizeMediaUrl,
+  normalizeVideoUrl,
   parseTriggers,
   resolveProductImageWithMeta,
   type MediaRepoItem,
@@ -198,7 +199,12 @@ function buildPriceFreeProduct(params: {
     ...(params.mediaCode ? { mediaCode: params.mediaCode } : {}),
     image: imgMeta.url,
     hasRealImage: imgMeta.hasRealImage,
-    ...(params.videoUrl ? { videoUrl: params.videoUrl, mediaUrl: params.videoUrl } : {}),
+    ...(params.videoUrl
+      ? (() => {
+          const cleanVid = normalizeVideoUrl(params.videoUrl);
+          return cleanVid ? { videoUrl: cleanVid, mediaUrl: cleanVid } : {};
+        })()
+      : {}),
     marketingPhrase: params.slangKeywords || `${params.name} — אספקה ממחסני ח. סבן`,
     coverageNote: params.coverageNote || params.techSpec || params.slangKeywords || params.name,
     coveragePerUnitM2: 1,
@@ -268,7 +274,11 @@ async function fetchMediaFromGviz(): Promise<MediaRepoItem[]> {
   }
 }
 
-function mapLogistRowToProduct(row: GvizRow, mediaItems: MediaRepoItem[]): Product | null {
+function mapLogistRowToProduct(
+  row: GvizRow,
+  mediaItems: MediaRepoItem[],
+  videoColIdx = 16,
+): Product | null {
   const c = row.c || [];
   const sku = skuText(c[0]);
   const name = cellText(c[1]);
@@ -283,7 +293,7 @@ function mapLogistRowToProduct(row: GvizRow, mediaItems: MediaRepoItem[]): Produ
   const driver = cellText(c[8]) || undefined;
   const mediaCode = cellText(c[14]) || undefined;
   const rawImageUrl = cellText(c[15]);
-  const rawVideoUrl = cellText(c[16]) || undefined;
+  const rawVideoUrl = cellText(c[videoColIdx]) || cellText(c[16]) || undefined;
 
   const parsed = parseSlangAndTech(slangAndTechRaw);
 
@@ -384,8 +394,13 @@ async function fetchProductsFromLogistGviz(mediaItems: MediaRepoItem[]): Promise
     const table = parseGvizJson(text);
     if (!table?.rows?.length) return null;
 
+    const videoColIdx = table.cols?.findIndex((col) =>
+      /videoUrl|video|וידאו|סרטון/i.test(col.label || ""),
+    );
+    const resolvedVideoIdx = videoColIdx !== undefined && videoColIdx >= 0 ? videoColIdx : 16;
+
     const products = table.rows
-      .map((row) => mapLogistRowToProduct(row, mediaItems))
+      .map((row) => mapLogistRowToProduct(row, mediaItems, resolvedVideoIdx))
       .filter((p): p is Product => p !== null);
 
     return products.length > 0 ? products : null;
