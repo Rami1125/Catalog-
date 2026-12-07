@@ -92,6 +92,28 @@ function getCombinedText(p: Product): string {
     .join(" | ");
 }
 
+function cleanLookupSku(raw: string): string {
+  const trimmed = raw
+    .replace(/[\u200E\u200F\u202A-\u202E]/g, "")
+    .trim()
+    .replace(/^[\s"'`*_[\](){}<>:;.,!?#\\/-]+|[\s"'`*_[\](){}<>:;.,!?#\\/-]+$/g, "")
+    .trim();
+  return normalizeSku(trimmed);
+}
+
+const SKU_CAPTURE_RE_SOURCE =
+  "(?:\\[[^\\]]*\\|\\s*מק[\"״']?ט\\s*[:#-]?\\s*(\\d{3,12})\\s*\\]|(?:מק[\"״']?ט|SKU)(?:\\*\\*)?\\s*[:#-]?\\s*(?:[*_`\"'«»\\[\\]()\\s]*)?(\\d{3,12}))";
+
+function extractPrimarySkuFromText(raw: string): string {
+  const re = new RegExp(SKU_CAPTURE_RE_SOURCE, "i");
+  const m = raw.match(re);
+  if (m) {
+    return cleanLookupSku(m[1] || m[2] || "");
+  }
+  const bareDigits = raw.match(/\b(\d{3,12})\b/);
+  return bareDigits?.[1] ? cleanLookupSku(bareDigits[1]) : cleanLookupSku(raw);
+}
+
 export function extractCatalogSkuReferences(
   text: string,
   ownSku: string,
@@ -105,28 +127,25 @@ export function extractCatalogSkuReferences(
   const seenVerified = new Set<string>();
   const seenUnverified = new Set<string>();
 
-  // Match explicit [Name | מק"ט: XXXX] or מק"ט:? XXXX or SKU:? XXXX
-  const explicitPatterns = [/מק["״']?ט\s*[:#-]?\s*(\d{3,7})/gi, /SKU\s*[:#-]?\s*(\d{3,7})/gi];
-
-  for (const re of explicitPatterns) {
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text)) !== null) {
-      const candidate = normalizeSku(match[1]);
-      if (!candidate || skusMatch(candidate, ownSku)) continue;
-      const found = catalog.find((p) => skusMatch(p.sku, candidate));
-      if (found) {
-        if (!seenVerified.has(found.sku)) {
-          seenVerified.add(found.sku);
-          verified.push({
-            sku: found.sku,
-            name: found.name,
-            tag: `[${found.name} | מק"ט: ${found.sku}]`,
-          });
-        }
-      } else if (!seenUnverified.has(candidate)) {
-        seenUnverified.add(candidate);
-        unverified.push(candidate);
+  // Match explicit [שם מוצר | מק"ט: (\d{3,12})], מק"ט:\s*(\d{3,12}), or SKU:\s*(\d{3,12})
+  const explicitRe = new RegExp(SKU_CAPTURE_RE_SOURCE, "gi");
+  let match: RegExpExecArray | null;
+  while ((match = explicitRe.exec(text)) !== null) {
+    const candidate = cleanLookupSku(match[1] || match[2] || "");
+    if (!candidate || skusMatch(candidate, ownSku)) continue;
+    const found = catalog.find((p) => skusMatch(p.sku, candidate));
+    if (found) {
+      if (!seenVerified.has(found.sku)) {
+        seenVerified.add(found.sku);
+        verified.push({
+          sku: found.sku,
+          name: found.name,
+          tag: `[${found.name} | מק"ט: ${found.sku}]`,
+        });
       }
+    } else if (!seenUnverified.has(candidate)) {
+      seenUnverified.add(candidate);
+      unverified.push(candidate);
     }
   }
 
@@ -528,7 +547,7 @@ export function parseExternalEnrichmentOutput(
     videoRaw: string;
     snippet: string;
   }) => {
-    const cleanSku = normalizeSku(params.sku);
+    const cleanSku = cleanLookupSku(params.sku);
     if (!cleanSku || seenSkus.has(cleanSku)) return;
     seenSkus.add(cleanSku);
 
@@ -628,7 +647,8 @@ export function parseExternalEnrichmentOutput(
       for (const item of list) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        const skuVal = String(rec["sku"] ?? rec['מק"ט'] ?? rec["מקט"] ?? "").trim();
+        const rawSkuVal = String(rec["sku"] ?? rec['מק"ט'] ?? rec["מקט"] ?? "").trim();
+        const skuVal = extractPrimarySkuFromText(rawSkuVal);
         if (!skuVal) continue;
         buildItem({
           sku: skuVal,
@@ -665,9 +685,11 @@ export function parseExternalEnrichmentOutput(
       for (let i = 1; i < tableRows.length; i++) {
         const row = tableRows[i]!;
         const skuCell = row[skuCol] || "";
-        if (!/\d{3,7}/.test(skuCell)) continue;
+        if (!/\d{3,12}/.test(skuCell)) continue;
+        const extractedCellSku = extractPrimarySkuFromText(skuCell);
+        if (!extractedCellSku) continue;
         buildItem({
-          sku: skuCell,
+          sku: extractedCellSku,
           weightRaw: weightCol >= 0 ? row[weightCol] || "" : "",
           slangRaw: slangCol >= 0 ? row[slangCol] || "" : "",
           specRaw: specCol >= 0 ? row[specCol] || "" : "",
@@ -682,17 +704,21 @@ export function parseExternalEnrichmentOutput(
     }
   }
 
-  // 3. Structured blocks split by `---` or `מק"ט:` / `SKU:`
+  // 3. Structured blocks split by `---`, `מק"ט:` / `SKU:`, or `[שם מוצר | מק"ט: (\d{3,12})]`
+  const blockSplitRe =
+    /(?:^|\n)(?=---+|(?:[*#>\-\s]*(?:\d+[.)]\s*)?)(?:\[[^\]]*\|\s*מק["״']?ט\s*[:#-]?\s*\d{3,12}|(?:\*\*)?(?:מק["״']?ט|SKU)(?:\*\*)?\s*[:#-]\s*(?:[*_`"'«»[\]()\s]*)?\d{3,12}))/i;
+  const blockDetectRe = new RegExp(SKU_CAPTURE_RE_SOURCE, "i");
   const blocks = trimmed
-    .split(/(?:^|\n)(?=---+|(?:\*\*)?(?:מק["״']?ט|SKU)\s*[:#-]\s*\d{3,7})/i)
+    .split(blockSplitRe)
     .map((b) => b.replace(/^---+/g, "").trim())
-    .filter((b) => /(?:מק["״']?ט|SKU)\s*[:#-]\s*\d{3,7}/i.test(b));
+    .filter((b) => blockDetectRe.test(b));
 
   for (const block of blocks) {
-    const skuMatch = block.match(/(?:מק["״']?ט|SKU)\s*[:#-]\s*(\d{3,7})/i);
-    if (!skuMatch?.[1]) continue;
+    const skuMatch = block.match(blockDetectRe);
+    const matchedSku = cleanLookupSku(skuMatch?.[1] || skuMatch?.[2] || "");
+    if (!matchedSku) continue;
     buildItem({
-      sku: skuMatch[1],
+      sku: matchedSku,
       weightRaw: extractFieldFromBlock(block, ["משקל_יח_קג", "משקל יח׳", "משקל", "weightKg"]),
       slangRaw: extractFieldFromBlock(block, ["סלנג_וערבית", "סלנג ומילות מפתח", "סלנג", "ערבית"]),
       specRaw: extractFieldFromBlock(block, ["תקן_ומפרט", "מפרט טכני", "מפרט", "תקן"]),
