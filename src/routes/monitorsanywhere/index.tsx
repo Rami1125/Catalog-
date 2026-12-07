@@ -5,6 +5,7 @@ import { FullScreenVideoPlayer } from "@/components/signage/FullScreenVideoPlaye
 import { LobbyTvView } from "@/components/signage/LobbyTvView";
 import { getLobbyProducts } from "@/lib/lobby.functions";
 import { isMediaWithinSchedule, type MediaRepoItem } from "@/lib/media-repo";
+import { subscribeSignageConfig } from "@/lib/signageCloudSync";
 import {
   buildSignagePlaylist,
   DEFAULT_SIGNAGE_STUDIO_CONFIG,
@@ -110,7 +111,10 @@ function buildMediaRepoVideos(
       durationSec: defaultDurationSec || 12,
       branch: "סניף החרש 10 & התלמיד 6",
       enabled: true,
-      sourceType: url.includes("drive.google.com") ? "drive" : "local",
+      sourceType:
+        url.includes("drive.google.com") || url.includes("googleusercontent.com")
+          ? "drive"
+          : "local",
       fallbackSrc: "/videos/saban-builders.mp4",
     });
   }
@@ -182,6 +186,18 @@ function MonitorsAnywhereSignagePage() {
     setStudioConfig(localCfg);
     void fetchRemoteStudioConfig();
 
+    const unsubscribeCloud = subscribeSignageConfig((cloudCfg) => {
+      setStudioConfig((prev) => {
+        const cloudTime = Date.parse(cloudCfg.updatedAt || "") || 0;
+        const localTime = Date.parse(prev.updatedAt || "") || 0;
+        if (cloudTime >= localTime || prev.updatedAt === DEFAULT_SIGNAGE_STUDIO_CONFIG.updatedAt) {
+          saveStoredSignageStudioConfig(cloudCfg, cloudCfg.updatedAt);
+          return cloudCfg;
+        }
+        return prev;
+      });
+    });
+
     let channel: BroadcastChannel | null = null;
     if ("BroadcastChannel" in window) {
       channel = new BroadcastChannel(SIGNAGE_STUDIO_CHANNEL);
@@ -202,9 +218,10 @@ function MonitorsAnywhereSignagePage() {
 
     const cfgSyncTimer = setInterval(() => {
       void fetchRemoteStudioConfig();
-    }, 45_000);
+    }, 30_000);
 
     return () => {
+      unsubscribeCloud();
       channel?.close();
       window.removeEventListener("storage", onStorage);
       clearInterval(cfgSyncTimer);

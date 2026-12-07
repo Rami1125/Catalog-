@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Saban Signage Studio administrator record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified Google account email address of the administrator."
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the administrator who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["email", "addedByUid", "createdAt"]
+    },
+    "SignageConfig": {
+      "title": "SignageConfig",
+      "description": "Online backstage signage studio configuration synced to MonitorsAnywhere 24/7 screens.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByEmail": { "type": "string", "maxLength": 160 },
+        "productDurationSec": { "type": "number" },
+        "videoDurationSec": { "type": "number" },
+        "videoIntervalSlides": { "type": "integer" },
+        "enableVideoInterludes": { "type": "boolean" },
+        "autoplayProductVideo": { "type": "boolean" },
+        "videoAudioMuted": { "type": "boolean" },
+        "enterEffect": { "type": "string", "maxLength": 40 },
+        "exitEffect": { "type": "string", "maxLength": 40 },
+        "productOfTheMonth": { "type": "object" },
+        "promoCards": { "type": "array" },
+        "productVideoOverrides": { "type": "object" },
+        "productImageOverrides": { "type": "object" },
+        "videos": { "type": "array" }
+      },
+      "required": [
+        "version",
+        "createdAt",
+        "updatedAt",
+        "updatedByEmail",
+        "productDurationSec",
+        "videoDurationSec",
+        "videoIntervalSlides",
+        "enableVideoInterludes",
+        "autoplayProductVideo",
+        "videoAudioMuted",
+        "enterEffect",
+        "exitEffect",
+        "productOfTheMonth",
+        "promoCards",
+        "productVideoOverrides",
+        "productImageOverrides",
+        "videos"
+      ]
+    },
+    "SignageMedia": {
+      "title": "SignageMedia",
+      "description": "Metadata record for a video or product image uploaded to Google Drive for real-time signage playback.",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "maxLength": 200 },
+        "kind": { "type": "string", "enum": ["video", "image"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "directUrl": { "type": "string", "maxLength": 1000 },
+        "linkedSku": { "type": "string", "maxLength": 64 },
+        "isPublic": { "type": "boolean" },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "fileId",
+        "kind",
+        "title",
+        "directUrl",
+        "isPublic",
+        "uploadedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin authorization lookup documents."
+    },
+    "/signage_config/{configId}": {
+      "schema": { "$ref": "#/entities/SignageConfig" },
+      "description": "Online MonitorsAnywhere signage configuration (non-PII display settings)."
+    },
+    "/signage_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/SignageMedia" },
+      "description": "Google Drive uploaded signage videos and product images registry."
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import firebaseConfig from "../../firebase-applet-config.json";
 import {
   DEFAULT_SIGNAGE_STUDIO_CONFIG,
   mergeSignageStudioConfig,
@@ -14,6 +15,63 @@ const CONFIG_FILE = path.join(DATA_DIR, "signage-config.json");
 const PUBLIC_VIDEOS_DIR = path.resolve(process.cwd(), "public", "videos");
 
 let memoryConfig: SignageStudioConfig | null = null;
+
+type FirestoreRestValue = {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  nullValue?: unknown;
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+  arrayValue?: { values?: FirestoreRestValue[] };
+};
+
+function decodeFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val) return undefined;
+  if ("stringValue" in val && val.stringValue !== undefined) return val.stringValue;
+  if ("timestampValue" in val && val.timestampValue !== undefined) return val.timestampValue;
+  if ("booleanValue" in val && val.booleanValue !== undefined) return val.booleanValue;
+  if ("doubleValue" in val && val.doubleValue !== undefined) return val.doubleValue;
+  if ("integerValue" in val && val.integerValue !== undefined) return Number(val.integerValue);
+  if ("nullValue" in val) return null;
+  if (val.arrayValue) {
+    return (val.arrayValue.values || []).map((item) => decodeFirestoreRestValue(item));
+  }
+  if (val.mapValue) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val.mapValue.fields || {})) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function readSignageConfigFromFirestoreRest(): Promise<SignageStudioConfig | null> {
+  const projectId = (firebaseConfig as { projectId?: string }).projectId;
+  const dbId =
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId || "(default)";
+  if (!projectId) return null;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId,
+  )}/databases/${encodeURIComponent(dbId)}/documents/signage_config/main`;
+
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return null;
+    const docJson = (await res.json()) as { fields?: Record<string, FirestoreRestValue> };
+    if (!docJson.fields) return null;
+    const decoded: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(docJson.fields)) {
+      decoded[k] = decodeFirestoreRestValue(v);
+    }
+    return mergeSignageStudioConfig(decoded as Partial<SignageStudioConfig>);
+  } catch {
+    return null;
+  }
+}
 
 const KNOWN_VIDEO_METADATA: Record<
   string,
@@ -121,37 +179,53 @@ function mergeVideosWithDiscovered(
   return [...configured, ...extras];
 }
 
+function pickNewerConfig(
+  a: SignageStudioConfig | null,
+  b: SignageStudioConfig | null,
+): SignageStudioConfig | null {
+  if (!a) return b;
+  if (!b) return a;
+  const timeA = Date.parse(a.updatedAt || "") || 0;
+  const timeB = Date.parse(b.updatedAt || "") || 0;
+  return timeB > timeA ? b : a;
+}
+
 export async function readSignageStudioConfig(): Promise<{
   config: SignageStudioConfig;
   discoveredVideos: LobbyVideoItem[];
+  source: "firestore" | "memory" | "file" | "default";
 }> {
   const discoveredVideos = await discoverLocalVideoFiles();
 
-  if (memoryConfig) {
-    return {
-      config: {
-        ...memoryConfig,
-        videos: mergeVideosWithDiscovered(memoryConfig.videos, discoveredVideos),
-      },
-      discoveredVideos,
-    };
-  }
-
+  let fileConfig: SignageStudioConfig | null = null;
   try {
     const raw = await fs.readFile(CONFIG_FILE, "utf8");
-    const parsed = JSON.parse(raw) as Partial<SignageStudioConfig>;
-    const merged = mergeSignageStudioConfig(parsed);
-    merged.videos = mergeVideosWithDiscovered(merged.videos, discoveredVideos);
-    memoryConfig = merged;
-    return { config: merged, discoveredVideos };
+    fileConfig = mergeSignageStudioConfig(JSON.parse(raw) as Partial<SignageStudioConfig>);
   } catch {
-    const fallback: SignageStudioConfig = {
-      ...DEFAULT_SIGNAGE_STUDIO_CONFIG,
-      videos: mergeVideosWithDiscovered(DEFAULT_LOBBY_VIDEOS, discoveredVideos),
-    };
-    memoryConfig = fallback;
-    return { config: fallback, discoveredVideos };
+    fileConfig = null;
   }
+
+  const cloudConfig = await readSignageConfigFromFirestoreRest();
+  const localBest = pickNewerConfig(memoryConfig, fileConfig);
+  const best = pickNewerConfig(localBest, cloudConfig);
+
+  if (best) {
+    const merged: SignageStudioConfig = {
+      ...best,
+      videos: mergeVideosWithDiscovered(best.videos, discoveredVideos),
+    };
+    memoryConfig = merged;
+    const source: "firestore" | "memory" | "file" =
+      best === cloudConfig ? "firestore" : best === memoryConfig ? "memory" : "file";
+    return { config: merged, discoveredVideos, source };
+  }
+
+  const fallback: SignageStudioConfig = {
+    ...DEFAULT_SIGNAGE_STUDIO_CONFIG,
+    videos: mergeVideosWithDiscovered(DEFAULT_LOBBY_VIDEOS, discoveredVideos),
+  };
+  memoryConfig = fallback;
+  return { config: fallback, discoveredVideos, source: "default" };
 }
 
 export async function writeSignageStudioConfig(
@@ -170,7 +244,7 @@ export async function writeSignageStudioConfig(
     await fs.mkdir(DATA_DIR, { recursive: true });
     await fs.writeFile(CONFIG_FILE, JSON.stringify(next, null, 2), "utf8");
   } catch {
-    // Read-only serverless deployments keep in-memory + client localStorage sync
+    // Read-only serverless deployments keep Firestore + client sync
   }
 
   return next;

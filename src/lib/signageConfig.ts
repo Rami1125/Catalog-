@@ -1,4 +1,4 @@
-import { normalizeVideoUrl } from "./media-repo";
+import { normalizeMediaUrl, normalizeVideoUrl } from "./media-repo";
 import { normalizeSku, type Product } from "./sku";
 import type { LobbyVideoItem, VideoLibrarySettings } from "../types/video";
 import { DEFAULT_LOBBY_VIDEOS, DEFAULT_VIDEO_SETTINGS } from "./videoLibrary";
@@ -96,6 +96,7 @@ export interface ProductOfTheMonthConfig {
   customSummary: string;
   highlightNote: string;
   durationSec: number;
+  imageUrl?: string;
   videoUrl: string;
   injectEverySlides: number; // e.g., 3 -> show every 3rd position or pinned first when 0
 }
@@ -133,6 +134,7 @@ export interface SignageStudioConfig {
   productOfTheMonth: ProductOfTheMonthConfig;
   promoCards: SignagePromoCard[];
   productVideoOverrides: Record<string, string>;
+  productImageOverrides: Record<string, string>;
   videos: LobbyVideoItem[];
 }
 
@@ -158,11 +160,13 @@ export const DEFAULT_SIGNAGE_STUDIO_CONFIG: SignageStudioConfig = {
     customSummary: "",
     highlightNote: "זמין לאיסוף מיידי מהמגרש ובהזמנה ישירה מהדלפק",
     durationSec: 25,
+    imageUrl: "",
     videoUrl: "",
     injectEverySlides: 4,
   },
   promoCards: [],
   productVideoOverrides: {},
+  productImageOverrides: {},
   videos: DEFAULT_LOBBY_VIDEOS,
 };
 
@@ -215,17 +219,25 @@ export function mergeSignageStudioConfig(
       incoming.productVideoOverrides && typeof incoming.productVideoOverrides === "object"
         ? incoming.productVideoOverrides
         : {},
+    productImageOverrides:
+      incoming.productImageOverrides && typeof incoming.productImageOverrides === "object"
+        ? incoming.productImageOverrides
+        : {},
     videos:
-      Array.isArray(incoming.videos) && incoming.videos.length > 0
-        ? incoming.videos
+      Array.isArray(incoming.videos) &&
+      incoming.videos.filter((v) => v?.videoSrc && !v.videoSrc.startsWith("blob:")).length > 0
+        ? incoming.videos.filter((v) => v?.videoSrc && !v.videoSrc.startsWith("blob:"))
         : DEFAULT_LOBBY_VIDEOS,
   };
 }
 
-export function saveStoredSignageStudioConfig(config: SignageStudioConfig): SignageStudioConfig {
+export function saveStoredSignageStudioConfig(
+  config: SignageStudioConfig,
+  preservedUpdatedAt?: string,
+): SignageStudioConfig {
   const normalized: SignageStudioConfig = {
     ...config,
-    updatedAt: new Date().toISOString(),
+    updatedAt: preservedUpdatedAt || new Date().toISOString(),
   };
   if (typeof window !== "undefined") {
     try {
@@ -283,9 +295,12 @@ export function buildSignagePlaylist(
   const enrichedBase: Product[] = catalogProducts.map((p) => {
     const sku = normalizeSku(p.sku);
     const overrideVideo = sku ? cfg.productVideoOverrides?.[sku] : undefined;
+    const overrideImage = sku ? cfg.productImageOverrides?.[sku] : undefined;
     const normalizedVid = normalizeVideoUrl(overrideVideo || p.videoUrl || "");
+    const normalizedImg = overrideImage ? normalizeMediaUrl(overrideImage) : "";
     return {
       ...p,
+      ...(normalizedImg ? { image: normalizedImg, hasRealImage: true } : {}),
       displayDuration: durationSec,
       ...(normalizedVid ? { videoUrl: normalizedVid, mediaUrl: normalizedVid } : {}),
     };
@@ -298,8 +313,13 @@ export function buildSignagePlaylist(
     const matched = enrichedBase.find((p) => normalizeSku(p.sku) === potmSku);
     if (matched) {
       const vid = normalizeVideoUrl(cfg.productOfTheMonth.videoUrl || matched.videoUrl || "");
+      const img =
+        (cfg.productOfTheMonth.imageUrl ? normalizeMediaUrl(cfg.productOfTheMonth.imageUrl) : "") ||
+        matched.image;
       potmSlide = {
         ...matched,
+        ...(img ? { image: img } : {}),
+        hasRealImage: true,
         signageCardType: "product_of_month",
         promoLabel: cfg.productOfTheMonth.badgeText || "מוצר החודש · בחירת המקצוענים",
         customHeadline: cfg.productOfTheMonth.customHeadline || matched.name,
@@ -324,7 +344,8 @@ export function buildSignagePlaylist(
         ? enrichedBase.find((p) => normalizeSku(p.sku) === normalizeSku(card.linkedSku))
         : undefined;
       const vid = normalizeVideoUrl(card.videoUrl || linked?.videoUrl || "");
-      const img = card.imageUrl?.trim() || linked?.image || "/assets/product-adhesive-bag.jpg";
+      const img =
+        normalizeMediaUrl(card.imageUrl) || linked?.image || "/assets/product-adhesive-bag.jpg";
       return {
         ...(linked || {}),
         sku: linked?.sku || `PROMO-${card.id.slice(-6)}`,

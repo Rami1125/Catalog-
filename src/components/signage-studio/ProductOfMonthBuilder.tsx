@@ -1,6 +1,7 @@
 import { Award, CheckCircle2, Eye, Film, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { DriveUploadButton } from "@/components/signage-studio/DriveMediaUploader";
 import type { ProductOfTheMonthConfig } from "@/lib/signageConfig";
 import { normalizeSku, type Product } from "@/lib/sku";
 import type { LobbyVideoItem } from "@/types/video";
@@ -50,6 +51,7 @@ export function ProductOfMonthBuilder({
         prod.techSpec ||
         prod.marketingPhrase ||
         `${prod.name} — מומלץ לעבודה מקצועית בשטח, זמין באספקה מיידית.`,
+      imageUrl: prod.image || value.imageUrl || "",
       videoUrl: prod.videoUrl || value.videoUrl || "",
     });
   };
@@ -159,9 +161,11 @@ export function ProductOfMonthBuilder({
         </div>
       </div>
 
-      {/* Step 2: Copy, Duration, Cadence & Video Attachment */}
+      {/* Step 2: Copy, Duration, Cadence & Drive Media Attachment */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-        <h3 className="text-sm font-bold text-slate-900">02. עיצוב תוכן, תזמון ווידאו לשקופית</h3>
+        <h3 className="text-sm font-bold text-slate-900">
+          02. עיצוב תוכן, תזמון ומדיה מ-Google Drive
+        </h3>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="space-y-1.5 block">
@@ -200,35 +204,75 @@ export function ProductOfMonthBuilder({
           />
         </label>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="space-y-1.5 block">
-            <span className="text-xs font-semibold text-slate-700 block">שורת הדגשה / זמינות</span>
-            <input
-              type="text"
-              value={value.highlightNote}
-              onChange={(e) => onChange({ ...value, highlightNote: e.target.value })}
-              placeholder="זמין לאיסוף מיידי בדלפק הקבלנים"
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            />
-          </label>
+        <label className="space-y-1.5 block">
+          <span className="text-xs font-semibold text-slate-700 block">שורת הדגשה / זמינות</span>
+          <input
+            type="text"
+            value={value.highlightNote}
+            onChange={(e) => onChange({ ...value, highlightNote: e.target.value })}
+            placeholder="זמין לאיסוף מיידי בדלפק הקבלנים"
+            className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+          />
+        </label>
 
-          <label className="space-y-1.5 block">
+        {/* Image & Video with direct Google Drive Uploaders */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
             <span className="text-xs font-semibold text-slate-700 block">
-              סרטון MP4 מצורף לשקופית (אופציונלי)
+              תמונת מוצר החודש (Google Drive או URL)
             </span>
-            <select
-              value={value.videoUrl}
-              onChange={(e) => onChange({ ...value, videoUrl: e.target.value })}
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            >
-              <option value="">השתמש בתמונת המוצר או בסרטון מילון_לוגיסט</option>
-              {videos.map((v) => (
-                <option key={v.id} value={v.videoSrc}>
-                  {v.title} ({v.videoSrc})
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                dir="ltr"
+                value={value.imageUrl || ""}
+                onChange={(e) => onChange({ ...value, imageUrl: e.target.value })}
+                placeholder={selectedProduct?.image || "https://lh3.googleusercontent.com/d/..."}
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <DriveUploadButton
+                kind="image"
+                compact
+                label="תמונה ל-Drive"
+                {...(value.sku ? { linkedSku: value.sku } : {})}
+                titleHint={value.customHeadline || selectedProduct?.name || "מוצר החודש"}
+                onUploaded={(res) => onChange({ ...value, imageUrl: res.directImageUrl })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-semibold text-slate-700 block">
+              סרטון MP4 מצורף לשקופית (Drive או מהמאגר)
+            </span>
+            <div className="flex items-center gap-2">
+              <select
+                value={value.videoUrl}
+                onChange={(e) => onChange({ ...value, videoUrl: e.target.value })}
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                <option value="">השתמש בתמונת המוצר או בסרטון מילון_לוגיסט</option>
+                {videos.map((v) => (
+                  <option key={v.id} value={v.videoSrc}>
+                    {v.title}
+                  </option>
+                ))}
+                {value.videoUrl && !videos.some((v) => v.videoSrc === value.videoUrl) && (
+                  <option value={value.videoUrl}>
+                    סרטון Drive ({value.videoUrl.slice(0, 32)}...)
+                  </option>
+                )}
+              </select>
+              <DriveUploadButton
+                kind="video"
+                compact
+                label="סרטון ל-Drive"
+                {...(value.sku ? { linkedSku: value.sku } : {})}
+                titleHint={value.customHeadline || selectedProduct?.name || "סרטון מוצר החודש"}
+                onUploaded={(res) => onChange({ ...value, videoUrl: res.directVideoUrl })}
+              />
+            </div>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">

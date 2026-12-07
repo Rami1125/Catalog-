@@ -1,0 +1,202 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email.lower() == 'rami.msarwa1@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['email', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['email', 'addedByUid', 'createdAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSignageConfig(data) {
+      return data.keys().hasAll([
+          'version',
+          'createdAt',
+          'updatedAt',
+          'updatedByEmail',
+          'productDurationSec',
+          'videoDurationSec',
+          'videoIntervalSlides',
+          'enableVideoInterludes',
+          'autoplayProductVideo',
+          'videoAudioMuted',
+          'enterEffect',
+          'exitEffect',
+          'productOfTheMonth',
+          'promoCards',
+          'productVideoOverrides',
+          'productImageOverrides',
+          'videos'
+        ])
+        && data.keys().hasOnly([
+          'version',
+          'createdAt',
+          'updatedAt',
+          'updatedByEmail',
+          'productDurationSec',
+          'videoDurationSec',
+          'videoIntervalSlides',
+          'enableVideoInterludes',
+          'autoplayProductVideo',
+          'videoAudioMuted',
+          'enterEffect',
+          'exitEffect',
+          'productOfTheMonth',
+          'promoCards',
+          'productVideoOverrides',
+          'productImageOverrides',
+          'videos'
+        ])
+        && data.version is int && data.version >= 1 && data.version <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedByEmail is string && data.updatedByEmail.size() <= 160
+        && data.productDurationSec is number && data.productDurationSec >= 5 && data.productDurationSec <= 120
+        && data.videoDurationSec is number && data.videoDurationSec >= 4 && data.videoDurationSec <= 120
+        && data.videoIntervalSlides is int && data.videoIntervalSlides >= 1 && data.videoIntervalSlides <= 20
+        && data.enableVideoInterludes is bool
+        && data.autoplayProductVideo is bool
+        && data.videoAudioMuted is bool
+        && data.enterEffect is string && data.enterEffect.size() >= 1 && data.enterEffect.size() <= 40
+        && data.exitEffect is string && data.exitEffect.size() >= 1 && data.exitEffect.size() <= 40
+        && data.productOfTheMonth is map
+        && data.promoCards is list && data.promoCards.size() <= 50 && (data.promoCards.size() == 0 || data.promoCards[0] is map)
+        && data.productVideoOverrides is map && data.productVideoOverrides.size() <= 500
+        && data.productImageOverrides is map && data.productImageOverrides.size() <= 500
+        && data.videos is list && data.videos.size() <= 100 && (data.videos.size() == 0 || data.videos[0] is map);
+    }
+
+    function isValidSignageMedia(data) {
+      return data.keys().hasAll([
+          'fileId',
+          'kind',
+          'title',
+          'directUrl',
+          'isPublic',
+          'uploadedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fileId',
+          'kind',
+          'title',
+          'directUrl',
+          'linkedSku',
+          'isPublic',
+          'uploadedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.fileId is string && data.fileId.size() >= 1 && data.fileId.size() <= 200
+        && data.kind in ['video', 'image']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.directUrl is string && data.directUrl.size() >= 1 && data.directUrl.size() <= 1000
+        && (!('linkedSku' in data) || (data.linkedSku is string && data.linkedSku.size() <= 64))
+        && data.isPublic is bool
+        && data.uploadedByUid is string && data.uploadedByUid == request.auth.uid && data.uploadedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isSignedIn() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminUid) && isValidAdminDoc(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /signage_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && isValidSignageConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && isValidSignageConfig(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version',
+          'updatedAt',
+          'updatedByEmail',
+          'productDurationSec',
+          'videoDurationSec',
+          'videoIntervalSlides',
+          'enableVideoInterludes',
+          'autoplayProductVideo',
+          'videoAudioMuted',
+          'enterEffect',
+          'exitEffect',
+          'productOfTheMonth',
+          'promoCards',
+          'productVideoOverrides',
+          'productImageOverrides',
+          'videos'
+        ]);
+      allow delete: if false;
+    }
+
+    match /signage_media/{mediaId} {
+      allow get: if isValidId(mediaId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin()
+        && isValidId(mediaId)
+        && isValidSignageMedia(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(mediaId)
+        && isValidSignageMedia(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'directUrl',
+          'linkedSku',
+          'isPublic',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(mediaId);
+    }
+  }
+}

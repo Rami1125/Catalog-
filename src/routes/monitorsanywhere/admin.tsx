@@ -2,13 +2,15 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowDown,
   ArrowUp,
-  Award,
+  BookOpen,
   Check,
   Clock,
   Copy,
   ExternalLink,
   Eye,
-  Film,
+  FolderOpen,
+  ImagePlus,
+  Loader2,
   MonitorPlay,
   Play,
   Plus,
@@ -17,21 +19,38 @@ import {
   Search,
   Sliders,
   Sparkles,
-  Tag,
   Trash2,
   Upload,
   Video,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { BroadcastMonitorPreview } from "@/components/signage-studio/BroadcastMonitorPreview";
+import {
+  CloudAuthStatusBar,
+  DriveFolderBrowserModal,
+  DriveUploadButton,
+} from "@/components/signage-studio/DriveMediaUploader";
 import { ProductOfMonthBuilder } from "@/components/signage-studio/ProductOfMonthBuilder";
 import { PromoCardBuilder } from "@/components/signage-studio/PromoCardBuilder";
+import { StudioUserGuideModal } from "@/components/signage-studio/StudioUserGuideModal";
+import {
+  getInMemoryDriveAccessToken,
+  googleSignInForDrive,
+  googleSignOut,
+  initGoogleWorkspaceAuth,
+} from "@/lib/firebaseClient";
+import { uploadMediaFileToGoogleDrive, type DriveMediaEntry } from "@/lib/googleDriveUpload";
 import { getLobbyProducts } from "@/lib/lobby.functions";
-import { normalizeVideoUrl } from "@/lib/media-repo";
+import { normalizeMediaUrl, normalizeVideoUrl } from "@/lib/media-repo";
+import {
+  readSignageConfigFromFirestore,
+  saveSignageConfigToFirestore,
+  subscribeSignageConfig,
+} from "@/lib/signageCloudSync";
 import {
   buildSignagePlaylist,
   DEFAULT_SIGNAGE_STUDIO_CONFIG,
@@ -84,6 +103,7 @@ function MonitorsAnywhereAdminStudioPage() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [lastSavedLabel, setLastSavedLabel] = useState<string>("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   // Preview Monitor State
   const [previewMode, setPreviewMode] = useState<"slide" | "potm" | "promo" | "video">("slide");
@@ -100,17 +120,115 @@ function MonitorsAnywhereAdminStudioPage() {
   const [newVideoCategory, setNewVideoCategory] =
     useState<LobbyVideoItem["category"]>("תדמית ומיתוג");
 
-  // Product videoUrl Mapper State
+  // Cloud Auth & Drive Upload State
+  const [authUserEmail, setAuthUserEmail] = useState<string | null>(null);
+  const [hasDriveToken, setHasDriveToken] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isUploadingRepoVideo, setIsUploadingRepoVideo] = useState(false);
+  const [repoUploadProgress, setRepoUploadProgress] = useState(0);
+  const [driveBrowserOpen, setDriveBrowserOpen] = useState(false);
+
+  // Product Media (imageUrl + videoUrl) Mapper State
   const [videoMapperSearch, setVideoMapperSearch] = useState("");
-  const [videoMapperFilter, setVideoMapperFilter] = useState<"all" | "with_video" | "no_video">(
-    "all",
-  );
+  const [videoMapperFilter, setVideoMapperFilter] = useState<
+    "all" | "with_video" | "no_video" | "with_custom_image"
+  >("all");
   const [customSkuVideoInput, setCustomSkuVideoInput] = useState<Record<string, string>>({});
+  const [customSkuImageInput, setCustomSkuImageInput] = useState<Record<string, string>>({});
+
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestConfigRef = useRef<SignageStudioConfig>(config);
+  latestConfigRef.current = config;
+
+  // Persist to Firestore (online primary) + server API + localStorage + BroadcastChannel
+  const persistConfig = useCallback(async (nextConfig: SignageStudioConfig, showToast = true) => {
+    setIsSaving(true);
+    const savedLocal = saveStoredSignageStudioConfig(nextConfig);
+    setConfig(savedLocal);
+    latestConfigRef.current = savedLocal;
+
+    let savedInFirestore = false;
+    try {
+      const cloudRes = await saveSignageConfigToFirestore(savedLocal);
+      if (cloudRes.savedOnline) {
+        savedInFirestore = true;
+      }
+    } catch (cloudErr) {
+      console.warn("Firestore save warning:", cloudErr);
+      if (showToast) {
+        toast.error("שגיאה בשמירה לענן — בדוק הרשאות חשבון Google");
+      }
+    }
+
+    try {
+      await fetch("/api/signage-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ config: savedLocal }),
+      });
+    } catch {
+      // Non-blocking server mirror
+    }
+
+    setHasUnsavedChanges(!savedInFirestore);
+    setLastSavedLabel(new Date().toLocaleTimeString("he-IL"));
+    setIsSaving(false);
+
+    if (showToast) {
+      if (savedInFirestore) {
+        toast.success("נשמר אונליין בענן ושודר בזמן אמת למסכי MonitorsAnywhere");
+      } else {
+        toast.info("נשמר בדפדפן המקומי. התחבר עם Google כדי לשמור אונליין לכל המסכים.");
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const local = getStoredSignageStudioConfig();
     setConfig(local);
+    latestConfigRef.current = local;
 
+    const unsubAuth = initGoogleWorkspaceAuth(
+      (user, hasToken) => {
+        setAuthUserEmail(user.email || user.displayName || "מחובר");
+        setHasDriveToken(hasToken || Boolean(getInMemoryDriveAccessToken()));
+      },
+      () => {
+        setAuthUserEmail(null);
+        setHasDriveToken(false);
+      },
+    );
+
+    const applyIncomingIfNewer = (incoming: Partial<SignageStudioConfig> | null | undefined) => {
+      if (!incoming) return;
+      const merged = mergeSignageStudioConfig(incoming);
+      setConfig((prev) => {
+        const incomingTime = Date.parse(merged.updatedAt || "") || 0;
+        const currentTime = Date.parse(prev.updatedAt || "") || 0;
+        if (
+          incomingTime > currentTime ||
+          prev.updatedAt === DEFAULT_SIGNAGE_STUDIO_CONFIG.updatedAt
+        ) {
+          saveStoredSignageStudioConfig(merged, merged.updatedAt);
+          latestConfigRef.current = merged;
+          setLastSavedLabel(new Date(incomingTime || Date.now()).toLocaleTimeString("he-IL"));
+          setHasUnsavedChanges(false);
+          return merged;
+        }
+        return prev;
+      });
+    };
+
+    // Real-time Firestore subscription + initial cloud read
+    void readSignageConfigFromFirestore()
+      .then((cloudCfg) => applyIncomingIfNewer(cloudCfg))
+      .catch(() => {});
+
+    const unsubCloud = subscribeSignageConfig((cloudCfg) => {
+      applyIncomingIfNewer(cloudCfg);
+    });
+
+    // Server REST fallback hydration (only overrides if newer than local)
     void (async () => {
       try {
         const res = await fetch("/api/signage-config");
@@ -120,12 +238,10 @@ function MonitorsAnywhereAdminStudioPage() {
           config?: Partial<SignageStudioConfig>;
         };
         if (data.success && data.config) {
-          const merged = mergeSignageStudioConfig(data.config);
-          setConfig(merged);
-          saveStoredSignageStudioConfig(merged);
+          applyIncomingIfNewer(data.config);
         }
       } catch {
-        // Keep local config if network unavailable
+        // Keep local / cloud config if network unavailable
       }
     })();
 
@@ -136,52 +252,62 @@ function MonitorsAnywhereAdminStudioPage() {
         })
         .catch(() => {});
     }
+
+    return () => {
+      unsubAuth();
+      unsubCloud();
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
   }, [loaderData?.products?.length]);
 
-  const persistConfig = useCallback(async (nextConfig: SignageStudioConfig, showToast = true) => {
-    setIsSaving(true);
-    const savedLocal = saveStoredSignageStudioConfig(nextConfig);
-    setConfig(savedLocal);
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
     try {
-      const res = await fetch("/api/signage-config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ config: savedLocal }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { config?: SignageStudioConfig };
-        if (data.config) {
-          const synced = mergeSignageStudioConfig(data.config);
-          saveStoredSignageStudioConfig(synced);
-          setConfig(synced);
+      const res = await googleSignInForDrive();
+      if (res) {
+        setAuthUserEmail(res.user.email || res.user.displayName || "מחובר");
+        setHasDriveToken(true);
+        toast.success("חוברת לחשבון Google — שמירה אונליין והעלאה ל-Google Drive פעילות");
+        // Immediately sync any pending local edits up to Firestore
+        if (hasUnsavedChanges) {
+          void persistConfig(latestConfigRef.current, false);
         }
       }
-      setHasUnsavedChanges(false);
-      setLastSavedLabel(new Date().toLocaleTimeString("he-IL"));
-      if (showToast) {
-        toast.success("הגדרות השילוט נשמרו ושודרו למסכי MonitorsAnywhere");
-      }
-    } catch {
-      setHasUnsavedChanges(false);
-      setLastSavedLabel(new Date().toLocaleTimeString("he-IL"));
-      if (showToast) {
-        toast.success("נשמר מקומית ושודר למסך הפעיל");
-      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "שגיאה בהתחברות לחשבון Google");
     } finally {
-      setIsSaving(false);
+      setIsSigningIn(false);
     }
-  }, []);
+  };
+
+  const handleGoogleSignOut = async () => {
+    await googleSignOut();
+    setAuthUserEmail(null);
+    setHasDriveToken(false);
+    toast.info("התנתקת מחשבון Google");
+  };
 
   const updateConfig = useCallback(
     (updater: (prev: SignageStudioConfig) => SignageStudioConfig) => {
       setConfig((prev) => {
         const next = updater(prev);
-        saveStoredSignageStudioConfig(next);
+        const savedLocal = saveStoredSignageStudioConfig(next);
+        latestConfigRef.current = savedLocal;
         setHasUnsavedChanges(true);
-        return next;
+
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+        }
+        autoSaveTimerRef.current = setTimeout(() => {
+          void persistConfig(latestConfigRef.current, false);
+        }, 750);
+
+        return savedLocal;
       });
     },
-    [],
+    [persistConfig],
   );
 
   // Build live assembled playlist to derive authentic preview slides
@@ -239,9 +365,12 @@ function MonitorsAnywhereAdminStudioPage() {
     const q = videoMapperSearch.trim().toLowerCase();
     return products
       .filter((p) => {
-        const hasVid = Boolean(config.productVideoOverrides[normalizeSku(p.sku)] || p.videoUrl);
+        const normSku = normalizeSku(p.sku);
+        const hasVid = Boolean(config.productVideoOverrides[normSku] || p.videoUrl);
+        const hasCustomImg = Boolean(config.productImageOverrides[normSku]);
         if (videoMapperFilter === "with_video" && !hasVid) return false;
         if (videoMapperFilter === "no_video" && hasVid) return false;
+        if (videoMapperFilter === "with_custom_image" && !hasCustomImg) return false;
         if (!q) return true;
         return (
           p.sku.toLowerCase().includes(q) ||
@@ -250,7 +379,13 @@ function MonitorsAnywhereAdminStudioPage() {
         );
       })
       .slice(0, 36);
-  }, [products, videoMapperSearch, videoMapperFilter, config.productVideoOverrides]);
+  }, [
+    products,
+    videoMapperSearch,
+    videoMapperFilter,
+    config.productVideoOverrides,
+    config.productImageOverrides,
+  ]);
 
   const handleAddLocalVideoUrl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -270,7 +405,10 @@ function MonitorsAnywhereAdminStudioPage() {
       branch: "סניף החרש 10 & התלמיד 6",
       enabled: true,
       isCustomUpload: true,
-      sourceType: cleaned.includes("drive.google.com") ? "drive" : "local",
+      sourceType:
+        cleaned.includes("drive.google.com") || cleaned.includes("googleusercontent.com")
+          ? "drive"
+          : "local",
       fallbackSrc: "/videos/saban-builders.mp4",
       addedAt: new Date().toISOString(),
     };
@@ -278,36 +416,92 @@ function MonitorsAnywhereAdminStudioPage() {
     setNewVideoTitle("");
     setNewVideoSubtitle("");
     setNewVideoUrl("");
-    toast.success(`הסרטון "${item.title}" נוסף למאגר`);
+    toast.success(`הסרטון "${item.title}" נוסף למאגר ויישמר אונליין`);
   };
 
-  const handleUploadVideoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadVideoFileToDrive = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("video/")) {
       toast.error("יש לבחור קובץ וידאו בפורמט MP4 או WebM");
       return;
     }
-    const blobUrl = URL.createObjectURL(file);
+
     const title = newVideoTitle.trim() || file.name.replace(/\.[^/.]+$/, "");
+    setIsUploadingRepoVideo(true);
+    setRepoUploadProgress(4);
+
+    try {
+      const uploaded = await uploadMediaFileToGoogleDrive({
+        file,
+        kind: "video",
+        title,
+        onProgress: setRepoUploadProgress,
+      });
+
+      const item: LobbyVideoItem = {
+        id: `drive-vid-${uploaded.fileId}`,
+        title,
+        subtitle:
+          newVideoSubtitle.trim() ||
+          `Google Drive (${Math.max(1, Math.round(file.size / 1024 / 1024))}MB)`,
+        category: newVideoCategory,
+        videoSrc: uploaded.directVideoUrl,
+        driveFileId: uploaded.fileId,
+        posterSrc: "/saban-builders.jpg",
+        durationSec: Math.max(5, Math.min(60, newVideoDuration || 12)),
+        branch: "כל הסניפים",
+        enabled: true,
+        isCustomUpload: true,
+        sourceType: "drive",
+        fallbackSrc: uploaded.alternateVideoUrl,
+        addedAt: new Date().toISOString(),
+      };
+
+      const nextCfg: SignageStudioConfig = {
+        ...latestConfigRef.current,
+        videos: [item, ...latestConfigRef.current.videos.filter((v) => v.id !== item.id)],
+      };
+      setNewVideoTitle("");
+      setNewVideoSubtitle("");
+      setPreviewVideoId(item.id);
+      setPreviewMode("video");
+      await persistConfig(nextCfg, false);
+      toast.success(`הסרטון "${title}" הועלה ל-Google Drive ונשמר אונליין לשידור!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "שגיאה בהעלאת הסרטון ל-Google Drive");
+    } finally {
+      setIsUploadingRepoVideo(false);
+      setRepoUploadProgress(0);
+    }
+  };
+
+  const handleImportDriveVideoEntry = (entry: DriveMediaEntry) => {
+    if (entry.kind !== "video") return;
     const item: LobbyVideoItem = {
-      id: `upload-vid-${Date.now()}`,
-      title,
-      subtitle: `קובץ מקומי (${Math.max(1, Math.round(file.size / 1024 / 1024))}MB)`,
+      id: `drive-vid-${entry.id}`,
+      title: entry.name.replace(/\.[^/.]+$/, ""),
+      subtitle: "שליפה ישירה ממאגר Google Drive",
       category: newVideoCategory,
-      videoSrc: blobUrl,
+      videoSrc: entry.directVideoUrl,
+      driveFileId: entry.id,
       posterSrc: "/saban-builders.jpg",
       durationSec: Math.max(5, Math.min(60, newVideoDuration || 12)),
       branch: "כל הסניפים",
       enabled: true,
       isCustomUpload: true,
-      sourceType: "local",
-      fallbackSrc: "/videos/saban-builders.mp4",
+      sourceType: "drive",
+      fallbackSrc: entry.alternateVideoUrl,
       addedAt: new Date().toISOString(),
     };
-    updateConfig((prev) => ({ ...prev, videos: [item, ...prev.videos] }));
-    setNewVideoTitle("");
-    toast.success(`הקובץ "${title}" נטען ומוכן לשידור`);
+    updateConfig((prev) => ({
+      ...prev,
+      videos: [item, ...prev.videos.filter((v) => v.id !== item.id)],
+    }));
+    setPreviewVideoId(item.id);
+    setPreviewMode("video");
+    toast.success(`הסרטון "${item.title}" יובא מ-Google Drive ויישמר אונליין`);
   };
 
   const moveVideo = (idx: number, dir: -1 | 1) => {
@@ -332,6 +526,20 @@ function MonitorsAnywhereAdminStudioPage() {
         nextMap[normSku] = cleanUrl;
       }
       return { ...prev, productVideoOverrides: nextMap };
+    });
+  };
+
+  const handleSetProductImageOverride = (sku: string, url: string) => {
+    const normSku = normalizeSku(sku);
+    const cleanUrl = url.trim() ? normalizeMediaUrl(url) : "";
+    updateConfig((prev) => {
+      const nextMap = { ...prev.productImageOverrides };
+      if (!cleanUrl) {
+        delete nextMap[normSku];
+      } else {
+        nextMap[normSku] = cleanUrl;
+      }
+      return { ...prev, productImageOverrides: nextMap };
     });
   };
 
@@ -364,7 +572,7 @@ function MonitorsAnywhereAdminStudioPage() {
                 { id: "videos", label: "מאגר סרטוני MP4" },
                 { id: "potm", label: "מוצר החודש" },
                 { id: "promo", label: "כרטיס מבצע" },
-                { id: "productVideos", label: "וידאו בשקופית" },
+                { id: "productVideos", label: "וידאו ותמונות מוצרים" },
               ] as const
             ).map((navItem) => (
               <button
@@ -394,7 +602,13 @@ function MonitorsAnywhereAdminStudioPage() {
               }`}
             >
               <Save className="size-3.5" />
-              <span>{isSaving ? "שומר..." : hasUnsavedChanges ? "שמור ושדר למסך" : "נשמר"}</span>
+              <span>
+                {isSaving
+                  ? "שומר אונליין..."
+                  : hasUnsavedChanges
+                    ? "שמור ושדר למסך"
+                    : "מסונכרן אונליין"}
+              </span>
             </button>
 
             <a
@@ -425,6 +639,15 @@ function MonitorsAnywhereAdminStudioPage() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setGuideOpen(true)}
+              className="px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="size-3.5 text-amber-700" />
+              <span>מדריך למשתמש</span>
+            </button>
+
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
               <span className="font-mono text-slate-800 select-all" dir="ltr">
                 {magicSignageUrl}
@@ -445,6 +668,17 @@ function MonitorsAnywhereAdminStudioPage() {
           </div>
         </div>
 
+        {/* Cloud Save & Google Drive Connection Status */}
+        <CloudAuthStatusBar
+          userEmail={authUserEmail}
+          hasDriveToken={hasDriveToken}
+          isSigningIn={isSigningIn}
+          isSaving={isSaving}
+          lastSavedLabel={lastSavedLabel}
+          onSignIn={() => void handleGoogleSignIn()}
+          onSignOut={() => void handleGoogleSignOut()}
+        />
+
         {/* Mobile / Tablet Section Switcher */}
         <div className="flex lg:hidden items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
           {(
@@ -453,7 +687,7 @@ function MonitorsAnywhereAdminStudioPage() {
               { id: "videos", label: "מאגר MP4" },
               { id: "potm", label: "מוצר החודש" },
               { id: "promo", label: "מוצר במבצע" },
-              { id: "productVideos", label: "וידאו בשקופית" },
+              { id: "productVideos", label: "וידאו ותמונות" },
             ] as const
           ).map((tab) => (
             <button
@@ -862,16 +1096,52 @@ function MonitorsAnywhereAdminStudioPage() {
                     </div>
                   </div>
 
-                  <label className="flex items-center justify-center gap-2 h-10 rounded-xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer">
-                    <Video className="size-4 text-amber-600" />
-                    <span>או בחר קובץ MP4 / WebM ישירות מהמחשב</span>
-                    <input
-                      type="file"
-                      accept="video/mp4,video/webm,video/*"
-                      onChange={handleUploadVideoFile}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label
+                      className={`flex items-center justify-center gap-2 h-11 rounded-xl border border-dashed border-amber-400 bg-amber-50/70 hover:bg-amber-100/70 text-xs font-bold text-amber-950 cursor-pointer ${
+                        isUploadingRepoVideo ? "opacity-75 pointer-events-none" : ""
+                      }`}
+                    >
+                      {isUploadingRepoVideo ? (
+                        <>
+                          <Loader2 className="size-4 animate-spin text-amber-700" />
+                          <span className="tabular-nums">
+                            מעלה ל-Google Drive ({repoUploadProgress}%)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Video className="size-4 text-amber-700" />
+                          <span>העלה MP4 / WebM ישירות ל-Google Drive</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/*"
+                        onChange={(e) => void handleUploadVideoFileToDrive(e)}
+                        disabled={isUploadingRepoVideo}
+                        className="hidden"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => setDriveBrowserOpen(true)}
+                      className="flex items-center justify-center gap-2 h-11 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+                    >
+                      <FolderOpen className="size-4 text-amber-600" />
+                      <span>בחר סרטון קיים מתיקיית Google Drive</span>
+                    </button>
+                  </div>
+
+                  {isUploadingRepoVideo && (
+                    <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className="h-full bg-amber-500 transition-all duration-150"
+                        style={{ width: `${repoUploadProgress}%` }}
+                      />
+                    </div>
+                  )}
                 </form>
 
                 {/* Discovered & Custom Video Playlist */}
@@ -1062,18 +1332,18 @@ function MonitorsAnywhereAdminStudioPage() {
               />
             )}
 
-            {/* TAB 5: IN-SLIDE AUTO-PLAY videoUrl MAPPER */}
+            {/* TAB 5: IN-SLIDE AUTO-PLAY videoUrl & DRIVE IMAGE MAPPER */}
             {activeTab === "productVideos" && (
               <div className="space-y-5">
                 <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
                   <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-100 pb-3">
                     <div>
                       <h2 className="text-base font-bold text-slate-900">
-                        ניגון וידאו אוטומטי בתוך שקופית מוצר (videoUrl)
+                        העלאת תמונות מוצרים וסרטוני וידאו ל-Google Drive לשידור בזמן אמת
                       </h2>
                       <p className="text-xs text-slate-500">
-                        מוצרים עם ערך בעמודת videoUrl (מהגליון או משיוך כאן) מנגנים סרטון אוטומטית
-                        יחד עם תמונת המוצר
+                        העלה תמונת מוצר או סרטון MP4 לכל מק״ט — הקבצים נשמרים ב-Google Drive
+                        ומתעדכנים אונליין מיד בשקופיות
                       </p>
                     </div>
                     <span className="text-xs font-mono font-bold text-slate-700 tabular-nums">
@@ -1093,19 +1363,20 @@ function MonitorsAnywhereAdminStudioPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
                       {(
                         [
                           { id: "all", label: "הכל" },
-                          { id: "with_video", label: "עם videoUrl" },
+                          { id: "with_video", label: "עם וידאו" },
                           { id: "no_video", label: "ללא וידאו" },
+                          { id: "with_custom_image", label: "תמונה מותאמת" },
                         ] as const
                       ).map((f) => (
                         <button
                           key={f.id}
                           type="button"
                           onClick={() => setVideoMapperFilter(f.id)}
-                          className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                          className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
                             videoMapperFilter === f.id
                               ? "bg-white text-slate-900 shadow-2xs"
                               : "text-slate-600 hover:text-slate-900"
@@ -1117,7 +1388,7 @@ function MonitorsAnywhereAdminStudioPage() {
                     </div>
                   </div>
 
-                  <div className="space-y-2.5 max-h-[620px] overflow-y-auto pr-1">
+                  <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
                     {filteredMapperProducts.map((prod) => {
                       const normSku = normalizeSku(prod.sku);
                       const overrideUrl = config.productVideoOverrides[normSku] || "";
@@ -1127,21 +1398,28 @@ function MonitorsAnywhereAdminStudioPage() {
                           ? customSkuVideoInput[normSku]
                           : effectiveUrl;
 
+                      const overrideImgUrl = config.productImageOverrides[normSku] || "";
+                      const effectiveImgUrl = overrideImgUrl || prod.image || "";
+                      const draftImgInput =
+                        customSkuImageInput[normSku] !== undefined
+                          ? customSkuImageInput[normSku]
+                          : effectiveImgUrl;
+
                       return (
                         <div
                           key={prod.sku}
-                          className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5"
+                          className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
                         >
                           <div className="flex items-center justify-between gap-3 flex-wrap">
                             <div className="flex items-center gap-3 min-w-0">
                               <img
-                                src={prod.image || "/assets/product-adhesive-bag.jpg"}
+                                src={effectiveImgUrl || "/assets/product-adhesive-bag.jpg"}
                                 alt={prod.name}
                                 referrerPolicy="no-referrer"
-                                className="size-10 rounded-lg object-contain bg-white border border-slate-100 p-0.5 shrink-0"
+                                className="size-12 rounded-lg object-contain bg-white border border-slate-100 p-0.5 shrink-0"
                               />
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 flex-wrap">
                                   <span className="font-mono font-bold text-slate-700 tabular-nums">
                                     מק״ט {prod.sku}
                                   </span>
@@ -1152,6 +1430,14 @@ function MonitorsAnywhereAdminStudioPage() {
                                       <span aria-hidden="true">·</span>
                                       <span className="text-[#047857] font-semibold">
                                         מוגדר בגליון
+                                      </span>
+                                    </>
+                                  )}
+                                  {overrideImgUrl && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-amber-700 font-semibold">
+                                        תמונת Drive פעילה
                                       </span>
                                     </>
                                   )}
@@ -1176,6 +1462,71 @@ function MonitorsAnywhereAdminStudioPage() {
                             </button>
                           </div>
 
+                          {/* Product Image Upload to Google Drive */}
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center pt-1 border-t border-slate-100">
+                            <span className="sm:col-span-2 text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                              <ImagePlus className="size-3.5 text-amber-600" />
+                              <span>תמונת מוצר:</span>
+                            </span>
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={draftImgInput}
+                              onChange={(e) =>
+                                setCustomSkuImageInput((m) => ({
+                                  ...m,
+                                  [normSku]: e.target.value,
+                                }))
+                              }
+                              onBlur={() => {
+                                if (customSkuImageInput[normSku] !== undefined) {
+                                  handleSetProductImageOverride(
+                                    prod.sku,
+                                    customSkuImageInput[normSku] || "",
+                                  );
+                                }
+                              }}
+                              placeholder="קישור תמונה או העלה ל-Google Drive..."
+                              className="sm:col-span-6 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-800"
+                            />
+                            <div className="sm:col-span-4 flex items-center gap-1.5 justify-end">
+                              <DriveUploadButton
+                                kind="image"
+                                compact
+                                label="העלה תמונה ל-Drive"
+                                linkedSku={prod.sku}
+                                titleHint={prod.name}
+                                onUploaded={(res) => {
+                                  setCustomSkuImageInput((m) => ({
+                                    ...m,
+                                    [normSku]: res.directImageUrl,
+                                  }));
+                                  handleSetProductImageOverride(prod.sku, res.directImageUrl);
+                                  setPreviewProductSku(prod.sku);
+                                  setPreviewMode("slide");
+                                }}
+                              />
+                              {overrideImgUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCustomSkuImageInput((m) => {
+                                      const copy = { ...m };
+                                      delete copy[normSku];
+                                      return copy;
+                                    });
+                                    handleSetProductImageOverride(prod.sku, "");
+                                  }}
+                                  className="px-2 h-9 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 text-[11px] cursor-pointer"
+                                  title="חזור לתמונת ברירת מחדל"
+                                >
+                                  נקה
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Product Video Upload to Google Drive / Playlist Picker */}
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                             <select
                               value={
@@ -1188,7 +1539,7 @@ function MonitorsAnywhereAdminStudioPage() {
                                 setCustomSkuVideoInput((m) => ({ ...m, [normSku]: val }));
                                 handleSetProductVideoOverride(prod.sku, val);
                               }}
-                              className="sm:col-span-5 h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-800"
+                              className="sm:col-span-4 h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-800"
                             >
                               <option value="">בחר MP4 מהמאגר...</option>
                               {config.videos.map((v) => (
@@ -1212,20 +1563,38 @@ function MonitorsAnywhereAdminStudioPage() {
                                 handleSetProductVideoOverride(prod.sku, draftInput || "")
                               }
                               placeholder="או הדבק קישור MP4 / Google Drive לעמודת videoUrl..."
-                              className="sm:col-span-5 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-800"
+                              className="sm:col-span-4 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-800"
                             />
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleSetProductVideoOverride(prod.sku, draftInput || "");
-                                setPreviewProductSku(prod.sku);
-                                setPreviewMode("slide");
-                              }}
-                              className="sm:col-span-2 h-9 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold cursor-pointer"
-                            >
-                              שייך
-                            </button>
+                            <div className="sm:col-span-4 flex items-center gap-1.5 justify-end">
+                              <DriveUploadButton
+                                kind="video"
+                                compact
+                                label="העלה סרטון ל-Drive"
+                                linkedSku={prod.sku}
+                                titleHint={prod.name}
+                                onUploaded={(res) => {
+                                  setCustomSkuVideoInput((m) => ({
+                                    ...m,
+                                    [normSku]: res.directVideoUrl,
+                                  }));
+                                  handleSetProductVideoOverride(prod.sku, res.directVideoUrl);
+                                  setPreviewProductSku(prod.sku);
+                                  setPreviewMode("slide");
+                                }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleSetProductVideoOverride(prod.sku, draftInput || "");
+                                  setPreviewProductSku(prod.sku);
+                                  setPreviewMode("slide");
+                                }}
+                                className="h-9 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-400 text-xs font-bold cursor-pointer shrink-0"
+                              >
+                                שייך
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1300,6 +1669,19 @@ function MonitorsAnywhereAdminStudioPage() {
           </aside>
         </div>
       </main>
+
+      <StudioUserGuideModal
+        isOpen={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onJumpToTab={(tab) => setActiveTab(tab)}
+      />
+
+      <DriveFolderBrowserModal
+        isOpen={driveBrowserOpen}
+        filterKind="video"
+        onClose={() => setDriveBrowserOpen(false)}
+        onSelect={handleImportDriveVideoEntry}
+      />
     </div>
   );
 }

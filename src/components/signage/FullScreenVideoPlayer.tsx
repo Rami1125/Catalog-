@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { getAlternateDriveVideoUrl } from "@/lib/media-repo";
 import { LobbyVideoItem, VideoLibrarySettings } from "../../types/video";
 import {
   Volume2,
@@ -37,12 +38,12 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
   const defaultDuration = settings.adDurationSeconds || video.durationSec || 12;
   const [duration, setDuration] = useState<number>(defaultDuration);
   const [videoSrc, setVideoSrc] = useState<string>(() => {
-    // If Google Drive stream URL is provided, try that first; else use videoSrc
     if (video.driveFileId && video.sourceType === "drive") {
       return `https://lh3.googleusercontent.com/d/${video.driveFileId}`;
     }
     return video.videoSrc;
   });
+  const [triedAlternateDrive, setTriedAlternateDrive] = useState<boolean>(false);
   const [isFallbackMode, setIsFallbackMode] = useState<boolean>(false);
   const [hasError, setHasError] = useState<boolean>(false);
 
@@ -95,6 +96,12 @@ export const FullScreenVideoPlayer: React.FC<FullScreenVideoPlayerProps> = ({
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     const onError = () => {
+      const altDrive = !triedAlternateDrive ? getAlternateDriveVideoUrl(videoSrc) : "";
+      if (altDrive && altDrive !== videoSrc) {
+        setTriedAlternateDrive(true);
+        setVideoSrc(altDrive);
+        return;
+      }
       // If primary video source (e.g. Drive) fails, fallback to local file
       if (!isFallbackMode && (video.fallbackSrc || video.videoSrc !== videoSrc)) {
         setIsFallbackMode(true);

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { unauthorizedResponse, verifyAdminRequest } from "@/lib/auth.server";
+import { unauthorizedResponse, verifyAdminRequestAsync } from "@/lib/auth.server";
 import { enqueueCounterOrder } from "@/lib/counter-queue.server";
 import { APPS_SCRIPT_ENDPOINT, invalidateLobbyCache } from "@/lib/lobby.server";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
@@ -86,7 +86,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
 
           // 0. Bi-Directional Media Sync: ADMIN ONLY
           if (body.action === "upsert_media") {
-            if (!verifyAdminRequest(request)) {
+            if (!(await verifyAdminRequestAsync(request))) {
               return unauthorizedResponse("עדכון מדיה במאגר_מדיה מחייב הזדהות מנהל.");
             }
 
@@ -131,7 +131,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
 
           // 0.5. 5-Step Product Knowledge Enrichment Write-Back to מילון_לוגסטי: ADMIN ONLY
           if (body.action === "enrich_product_5steps") {
-            if (!verifyAdminRequest(request)) {
+            if (!(await verifyAdminRequestAsync(request))) {
               return unauthorizedResponse("שמירת העשרת ידע ל-מילון_לוגסטי מחייבת הזדהות מנהל.");
             }
 

@@ -1,7 +1,7 @@
 import { Film } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { normalizeVideoUrl } from "@/lib/media-repo";
+import { getAlternateDriveVideoUrl, normalizeVideoUrl } from "@/lib/media-repo";
 import type { Product } from "@/lib/sku";
 
 interface SlideProductMediaStageProps {
@@ -20,13 +20,17 @@ export function SlideProductMediaStage({
   const resolvedVideoUrl = autoplayVideo
     ? normalizeVideoUrl(product.videoUrl || product.mediaUrl || "")
     : "";
+  const [activeVideoSrc, setActiveVideoSrc] = useState(resolvedVideoUrl);
+  const [triedAlternate, setTriedAlternate] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
 
   useEffect(() => {
+    setActiveVideoSrc(resolvedVideoUrl);
+    setTriedAlternate(false);
     setVideoFailed(false);
   }, [product.sku, resolvedVideoUrl]);
 
-  const showLiveVideo = Boolean(resolvedVideoUrl) && !videoFailed;
+  const showLiveVideo = Boolean(activeVideoSrc) && !videoFailed;
   const fallbackImg = product.image || "/assets/product-adhesive-bag.jpg";
 
   if (showLiveVideo) {
@@ -39,15 +43,25 @@ export function SlideProductMediaStage({
         }`}
       >
         <video
-          key={`${product.sku}-${resolvedVideoUrl}`}
-          src={resolvedVideoUrl}
+          key={`${product.sku}-${activeVideoSrc}`}
+          src={activeVideoSrc}
           poster={fallbackImg}
           autoPlay
           loop
           muted={muted}
           playsInline
           preload="auto"
-          onError={() => setVideoFailed(true)}
+          onError={() => {
+            if (!triedAlternate) {
+              const alt = getAlternateDriveVideoUrl(activeVideoSrc);
+              if (alt && alt !== activeVideoSrc) {
+                setTriedAlternate(true);
+                setActiveVideoSrc(alt);
+                return;
+              }
+            }
+            setVideoFailed(true);
+          }}
           className="w-full h-full object-cover"
         />
 

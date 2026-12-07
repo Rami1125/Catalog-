@@ -19,6 +19,25 @@ export interface MediaRepoItem {
   rawTriggers: string;
 }
 
+export function extractGoogleDriveFileId(rawUrl: string | undefined | null): string {
+  if (!rawUrl) return "";
+  const url = String(rawUrl).trim();
+  if (!url) return "";
+
+  const lh3Match = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/);
+  if (lh3Match?.[1]) return lh3Match[1];
+
+  if (url.includes("drive.google.com")) {
+    const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (fileMatch?.[1]) return fileMatch[1];
+
+    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (idMatch?.[1]) return idMatch[1];
+  }
+
+  return "";
+}
+
 /**
  * Converts Google Drive sharing / thumbnail / open / uc links into embeddable
  * direct image URLs (`https://lh3.googleusercontent.com/d/{FILE_ID}=w1200`),
@@ -42,16 +61,9 @@ export function normalizeMediaUrl(rawUrl: string | undefined | null): string {
     return url;
   }
 
-  if (url.includes("drive.google.com")) {
-    const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-    if (fileMatch && fileMatch[1]) {
-      return `https://lh3.googleusercontent.com/d/${fileMatch[1]}=w1200`;
-    }
-
-    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (idMatch && idMatch[1]) {
-      return `https://lh3.googleusercontent.com/d/${idMatch[1]}=w1200`;
-    }
+  const driveId = extractGoogleDriveFileId(url);
+  if (driveId) {
+    return `https://lh3.googleusercontent.com/d/${driveId}=w1200`;
   }
 
   if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -74,16 +86,9 @@ export function normalizeVideoUrl(rawUrl: string | undefined | null): string {
     return url;
   }
 
-  if (url.includes("drive.google.com")) {
-    const fileMatch = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-    if (fileMatch && fileMatch[1]) {
-      return `https://lh3.googleusercontent.com/d/${fileMatch[1]}`;
-    }
-
-    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (idMatch && idMatch[1]) {
-      return `https://lh3.googleusercontent.com/d/${idMatch[1]}`;
-    }
+  const driveId = extractGoogleDriveFileId(url);
+  if (driveId) {
+    return `https://lh3.googleusercontent.com/d/${driveId}`;
   }
 
   if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -91,6 +96,20 @@ export function normalizeVideoUrl(rawUrl: string | undefined | null): string {
   }
 
   return "";
+}
+
+/**
+ * Returns an alternate direct-stream URL for Google Drive videos so <video> elements
+ * can seamlessly try uc?export=download if lh3 streaming is blocked or vice-versa.
+ */
+export function getAlternateDriveVideoUrl(rawUrl: string | undefined | null): string {
+  if (!rawUrl) return "";
+  const driveId = extractGoogleDriveFileId(rawUrl);
+  if (!driveId) return "";
+  if (rawUrl.includes("drive.google.com/uc")) {
+    return `https://lh3.googleusercontent.com/d/${driveId}`;
+  }
+  return `https://drive.google.com/uc?export=download&id=${driveId}`;
 }
 
 export function isMediaFlagActive(raw: unknown): boolean {

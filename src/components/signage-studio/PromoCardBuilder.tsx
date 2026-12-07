@@ -1,6 +1,7 @@
 import { Copy, Eye, Film, Plus, Search, Sparkles, Tag, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { DriveUploadButton } from "@/components/signage-studio/DriveMediaUploader";
 import type { SignagePromoCard } from "@/lib/signageConfig";
 import { normalizeSku, type Product } from "@/lib/sku";
 import type { LobbyVideoItem } from "@/types/video";
@@ -441,33 +442,61 @@ export function PromoCardBuilder({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="space-y-1.5 block">
-              <span className="text-xs font-semibold text-slate-700 block">תמונת מוצר (URL)</span>
-              <input
-                type="text"
-                value={draft.imageUrl}
-                onChange={(e) => updateDraft({ imageUrl: e.target.value })}
-                placeholder="/assets/product-adhesive-bag.jpg"
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              />
-            </label>
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold text-slate-700 block">
+                תמונת מוצר (Google Drive או URL)
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={draft.imageUrl}
+                  onChange={(e) => updateDraft({ imageUrl: e.target.value })}
+                  placeholder="/assets/product-adhesive-bag.jpg"
+                  className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <DriveUploadButton
+                  kind="image"
+                  compact
+                  label="העלה תמונה"
+                  {...(draft.linkedSku ? { linkedSku: draft.linkedSku } : {})}
+                  titleHint={draft.title || "כרטיס מבצע"}
+                  onUploaded={(res) => updateDraft({ imageUrl: res.directImageUrl })}
+                />
+              </div>
+            </div>
 
             <div className="space-y-1.5">
               <span className="text-xs font-semibold text-slate-700 block">
-                סרטון MP4 שיתנגן אוטומטית בכרטיס (אופציונלי)
+                סרטון MP4 שיתנגן אוטומטית בכרטיס (Drive או מהמאגר)
               </span>
-              <select
-                value={draft.videoUrl}
-                onChange={(e) => updateDraft({ videoUrl: e.target.value })}
-                className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              >
-                <option value="">ללא סרטון — הצג תמונת מוצר</option>
-                {videos.map((v) => (
-                  <option key={v.id} value={v.videoSrc}>
-                    {v.title} ({v.videoSrc})
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center gap-2">
+                <select
+                  value={draft.videoUrl}
+                  onChange={(e) => updateDraft({ videoUrl: e.target.value })}
+                  className="flex-1 min-w-0 h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="">ללא סרטון — הצג תמונת מוצר</option>
+                  {videos.map((v) => (
+                    <option key={v.id} value={v.videoSrc}>
+                      {v.title}
+                    </option>
+                  ))}
+                  {draft.videoUrl && !videos.some((v) => v.videoSrc === draft.videoUrl) && (
+                    <option value={draft.videoUrl}>
+                      סרטון Drive ({draft.videoUrl.slice(0, 32)}...)
+                    </option>
+                  )}
+                </select>
+                <DriveUploadButton
+                  kind="video"
+                  compact
+                  label="העלה סרטון"
+                  {...(draft.linkedSku ? { linkedSku: draft.linkedSku } : {})}
+                  titleHint={draft.title || "סרטון מבצע"}
+                  onUploaded={(res) => updateDraft({ videoUrl: res.directVideoUrl })}
+                />
+              </div>
             </div>
           </div>
 

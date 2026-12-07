@@ -7,9 +7,10 @@ export const Route = createFileRoute("/api/signage-config")({
     handlers: {
       GET: async () => {
         try {
-          const { config, discoveredVideos } = await readSignageStudioConfig();
+          const { config, discoveredVideos, source } = await readSignageStudioConfig();
           return Response.json({
             success: true,
+            source,
             config,
             discoveredVideos,
           });

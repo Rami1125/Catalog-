@@ -5,6 +5,8 @@
 
 import crypto from "node:crypto";
 
+import firebaseConfig from "../../firebase-applet-config.json";
+
 const ADMIN_COOKIE_NAME = "saban_admin_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -108,6 +110,44 @@ export function verifyAdminRequest(request: Request): boolean {
   // 3. HttpOnly session cookie
   const cookies = parseCookies(request.headers.get("cookie"));
   return verifyAdminSessionToken(cookies[ADMIN_COOKIE_NAME]);
+}
+
+export async function verifyAdminRequestAsync(request: Request): Promise<boolean> {
+  if (verifyAdminRequest(request)) {
+    return true;
+  }
+
+  const authHeader = request.headers.get("authorization") || "";
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return false;
+  }
+
+  const idToken = authHeader.slice(7).trim();
+  const apiKey = (firebaseConfig as { apiKey?: string }).apiKey || "";
+  if (!idToken || !apiKey || idToken.length < 40) {
+    return false;
+  }
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(4000),
+      },
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const user = data.users?.[0];
+    if (!user?.email || !user.emailVerified) return false;
+    return user.email.toLowerCase() === "rami.msarwa1@gmail.com";
+  } catch {
+    return false;
+  }
 }
 
 export function buildAdminSetCookieHeader(sessionToken: string): string {
