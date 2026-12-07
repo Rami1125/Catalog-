@@ -22,7 +22,7 @@ import {
   Smartphone,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { SabanLogo } from "@/components/brand/SabanLogo";
 import { NoaAvatar } from "@/components/noa/NoaAvatar";
@@ -272,41 +272,62 @@ function Kiosk1920SlideStage({
           </div>
 
           {/* 3 Animated Count-Up Chips (כיסוי / זמן ייבוש / אריזה) — Zero Prices */}
-          <div
-            className="grid grid-cols-3 gap-4 animate-kiosk-stagger"
-            style={{ animationDelay: "240ms" }}
-          >
-            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
-              <span className="size-12 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#f59e0b] flex items-center justify-center shrink-0">
-                <Ruler className="size-6" />
+          <div className="grid grid-cols-3 gap-3.5 lg:gap-4 items-stretch pt-1">
+            <div
+              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-[#f59e0b]/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              style={
+                {
+                  "--chip-enter-delay": "180ms",
+                  "--chip-glow-delay": "0.8s",
+                } as CSSProperties
+              }
+            >
+              <span className="size-11 lg:size-12 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/40 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Ruler className="size-5 lg:size-6" />
               </span>
               <div className="min-w-0">
                 <span className="text-xs font-bold text-slate-400 block">כיסוי מוערך</span>
-                <span className="text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
                   {coverageDisplay}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
-              <span className="size-12 rounded-2xl bg-[#047857]/20 border border-[#047857]/50 text-emerald-300 flex items-center justify-center shrink-0">
-                <Droplets className="size-6" />
+            <div
+              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-emerald-500/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              style={
+                {
+                  "--chip-enter-delay": "320ms",
+                  "--chip-glow-delay": "3.8s",
+                } as CSSProperties
+              }
+            >
+              <span className="size-11 lg:size-12 rounded-2xl bg-[#047857]/20 border border-[#047857]/50 text-emerald-300 flex items-center justify-center shrink-0">
+                <Droplets className="size-5 lg:size-6" />
               </span>
               <div className="min-w-0">
                 <span className="text-xs font-bold text-slate-400 block">זמן ייבוש / עבודה</span>
-                <span className="text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
                   {dryingDisplay}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-3xl bg-slate-900/90 border border-slate-700/80 p-5 flex items-center gap-4">
-              <span className="size-12 rounded-2xl bg-slate-800 border border-slate-600 text-[#f59e0b] flex items-center justify-center shrink-0">
-                <Package className="size-6" />
+            <div
+              className="relative overflow-hidden rounded-3xl bg-slate-900/90 backdrop-blur-sm border border-slate-700/80 border-t-2 border-t-[#f59e0b]/70 p-4 lg:p-5 flex items-center gap-3.5 lg:gap-4 animate-kiosk-chip"
+              style={
+                {
+                  "--chip-enter-delay": "460ms",
+                  "--chip-glow-delay": "6.8s",
+                } as CSSProperties
+              }
+            >
+              <span className="size-11 lg:size-12 rounded-2xl bg-slate-800 border border-slate-600 text-[#f59e0b] flex items-center justify-center shrink-0">
+                <Package className="size-5 lg:size-6" />
               </span>
               <div className="min-w-0">
                 <span className="text-xs font-bold text-slate-400 block">אריזה ומידה</span>
-                <span className="text-xl font-black text-white tabular-nums truncate block">
+                <span className="text-lg lg:text-xl font-black text-white tabular-nums truncate block">
                   {weightDisplay}
                 </span>
               </div>

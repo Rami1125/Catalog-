@@ -350,3 +350,35 @@
   animation: segment-accent-glow 0.55s cubic-bezier(0.16, 1, 0.3, 1) 420ms both;
 }
 
+@keyframes kiosk-chip-cascade {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kiosk-chip-spotlight {
+  0%,
+  26%,
+  100% {
+    transform: translateY(0);
+    box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.55);
+  }
+  10%,
+  18% {
+    transform: translateY(-3px);
+    box-shadow:
+      0 14px 28px -10px rgba(245, 158, 11, 0.28),
+      0 0 0 1px rgba(245, 158, 11, 0.45);
+  }
+}
+
+@utility animate-kiosk-chip {
+  animation:
+    kiosk-chip-cascade 0.55s cubic-bezier(0.16, 1, 0.3, 1) var(--chip-enter-delay, 180ms) both,
+    kiosk-chip-spotlight 9s ease-in-out var(--chip-glow-delay, 1s) infinite;
+}
