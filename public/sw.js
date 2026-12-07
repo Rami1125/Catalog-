@@ -1,9 +1,9 @@
 // ============================================================================
-// Service Worker: Saban Smart Signage PWA & OneSignal Push Integration
-// Version: 4.0.0
+// Service Worker: Saban Smart Signage PWA
+// Version: 4.0.2
 // ============================================================================
 
-const STATIC_CACHE = "saban-static-v4.0.1";
+const STATIC_CACHE = "saban-static-v4.0.2";
 const STATIC_ASSETS = [
   "/manifest.webmanifest",
   "/offline.html",
@@ -15,19 +15,12 @@ const STATIC_ASSETS = [
   "/favicon.ico",
 ];
 
-// Register synchronous message listener at initial worker script evaluation
+// Synchronous top-level message listener required on initial worker evaluation
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
 });
-
-// OneSignal Web Push SDK
-try {
-  importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
-} catch {
-  // Ignore if OneSignal script cannot be imported offline
-}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -52,10 +45,13 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
-function isLiveApiRequest(url) {
+function isBypassedRequest(url) {
   if (url.pathname.startsWith("/api/")) return true;
-  if (url.hostname === "script.google.com" || url.hostname === "script.googleusercontent.com")
+  if (url.pathname.startsWith("/enrich")) return true;
+  if (url.pathname.startsWith("/push/onesignal/")) return true;
+  if (url.hostname === "script.google.com" || url.hostname === "script.googleusercontent.com") {
     return true;
+  }
   if (url.hostname === "docs.google.com" && url.pathname.includes("/gviz/")) return true;
   return false;
 }
@@ -64,8 +60,8 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // Never intercept non-GET mutations (POST/PATCH/DELETE) or live API/Apps Script endpoints
-  if (request.method !== "GET" || isLiveApiRequest(url)) {
+  // Never intercept non-GET mutations (POST/PATCH/DELETE), admin routes, or live API/Apps Script endpoints
+  if (request.method !== "GET" || isBypassedRequest(url)) {
     return;
   }
 
@@ -98,38 +94,4 @@ self.addEventListener("fetch", (event) => {
       }),
     );
   }
-});
-
-// OneSignal Push Notification Event Handler
-self.addEventListener("push", (event) => {
-  if (!event.data) return;
-  let payload = {};
-  try {
-    payload = event.data.json();
-  } catch {
-    payload = { body: event.data.text() };
-  }
-  const title = payload.title || "ח. סבן — עדכון הזמנה";
-  const options = {
-    body: payload.body || "ישנו עדכון סטטוס בהזמנתך בדלפק.",
-    icon: "/pwa-192x192.png",
-    badge: "/pwa-192x192.png",
-    dir: "rtl",
-    lang: "he",
-    data: payload.data || {},
-  };
-  event.waitUntil(self.registration.showNotification(title, options));
-});
-
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  event.waitUntil(
-    clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ("focus" in client) return client.focus();
-      }
-      if (clients.openWindow) return clients.openWindow("/?source=pwa");
-      return undefined;
-    }),
-  );
 });

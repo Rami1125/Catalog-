@@ -216,7 +216,7 @@ async function fetchMediaFromGviz(): Promise<MediaRepoItem[]> {
   try {
     const res = await fetch(MEDIA_GVIZ_URL, {
       headers: { accept: "text/plain" },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) return [];
     const text = await res.text();
@@ -314,7 +314,7 @@ async function fetchProductsFromAppsScript(mediaItems: MediaRepoItem[]): Promise
   try {
     const res = await fetch(`${APPS_SCRIPT_ENDPOINT}?action=catalog_json`, {
       redirect: "follow",
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(2800),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as {
@@ -377,7 +377,7 @@ async function fetchProductsFromLogistGviz(mediaItems: MediaRepoItem[]): Promise
   try {
     const res = await fetch(LOGIST_GVIZ_URL, {
       headers: { accept: "text/plain" },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(4200),
     });
     if (!res.ok) return null;
     const text = await res.text();
@@ -457,62 +457,116 @@ export async function fetchSingleProductBySkuFromSheet(
   return null;
 }
 
+function applyMediaItemsToProducts(products: Product[], mediaItems: MediaRepoItem[]): Product[] {
+  if (!mediaItems.length) return products;
+  return products.map((p) => {
+    const rawCandidate = p.hasRealImage && p.image ? p.image : undefined;
+    const imgMeta = resolveProductImageWithMeta(p.sku, rawCandidate, mediaItems);
+    return {
+      ...p,
+      image: imgMeta.url,
+      hasRealImage: imgMeta.hasRealImage,
+    };
+  });
+}
+
+function buildFallbackCatalog(media: MediaRepoItem[]): Product[] {
+  return PRODUCTS_CATALOG.map((p) => {
+    const imgMeta = resolveProductImageWithMeta(p.sku, p.image, media);
+    return {
+      sku: normalizeSku(p.sku),
+      name: p.name,
+      category: String(p.category || "כללי"),
+      unitLabel: p.unitLabel,
+      brand: p.brand || "ח. סבן",
+      ...(p.description ? { description: p.description } : {}),
+      ...(p.warehouseLocation ? { warehouseLocation: p.warehouseLocation } : {}),
+      ...(p.preferredWarehouse ? { preferredWarehouse: String(p.preferredWarehouse) } : {}),
+      ...(p.branchType ? { branchType: p.branchType } : {}),
+      ...(typeof p.unitWeightKg === "number" ? { unitWeightKg: p.unitWeightKg } : {}),
+      ...(p.unitWeight ? { unitWeight: p.unitWeight } : {}),
+      ...(typeof p.requiresPalletDeposit === "boolean"
+        ? { requiresPalletDeposit: p.requiresPalletDeposit }
+        : {}),
+      ...(typeof p.palletCapacity === "number" ? { palletCapacity: p.palletCapacity } : {}),
+      ...(p.slangKeywords ? { slangKeywords: p.slangKeywords } : {}),
+      ...(p.techSpec ? { techSpec: p.techSpec } : {}),
+      ...(p.marketingPhrase ? { marketingPhrase: p.marketingPhrase } : {}),
+      ...(p.coverageNote ? { coverageNote: p.coverageNote } : {}),
+      ...(typeof p.coveragePerUnitM2 === "number"
+        ? { coveragePerUnitM2: p.coveragePerUnitM2 }
+        : {}),
+      ...(p.applicationMethod ? { applicationMethod: p.applicationMethod } : {}),
+      ...(p.standard ? { standard: p.standard } : {}),
+      ...(p.companions ? { companions: p.companions } : {}),
+      image: imgMeta.url,
+      hasRealImage: imgMeta.hasRealImage,
+      displayDuration: p.displayDuration || 25,
+      isActive: true,
+    };
+  });
+}
+
 export async function getLobbyProductsCached(): Promise<CacheEntry> {
   const now = Date.now();
   if (cache && now - cache.at < CACHE_TTL_MS && cache.products.length > 0) {
     return cache;
   }
 
-  const media = await fetchMediaFromGviz();
+  const fetchLive = async (): Promise<{
+    media: MediaRepoItem[];
+    products: Product[] | null;
+    source: CacheEntry["source"];
+  }> => {
+    const [mediaRes, gvizRes] = await Promise.allSettled([
+      fetchMediaFromGviz(),
+      fetchProductsFromLogistGviz([]),
+    ]);
 
-  let source: CacheEntry["source"] = "apps_script";
-  let products = await fetchProductsFromAppsScript(media);
+    const media = mediaRes.status === "fulfilled" ? mediaRes.value : [];
+    let products = gvizRes.status === "fulfilled" ? gvizRes.value : null;
+    let source: CacheEntry["source"] = "sheets_gviz";
 
-  if (!products || products.length === 0) {
-    source = "sheets_gviz";
-    products = await fetchProductsFromLogistGviz(media);
+    if (!products || products.length === 0) {
+      const appsProducts = await fetchProductsFromAppsScript(media);
+      if (appsProducts && appsProducts.length > 0) {
+        products = appsProducts;
+        source = "apps_script";
+      }
+    }
+
+    if (products && products.length > 0) {
+      products = applyMediaItemsToProducts(products, media);
+    }
+
+    return { media, products, source };
+  };
+
+  let media: MediaRepoItem[] = [];
+  let products: Product[] | null = null;
+  let source: CacheEntry["source"] = "fallback";
+
+  try {
+    const liveResult = await Promise.race([
+      fetchLive(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4800)),
+    ]);
+    if (liveResult) {
+      media = liveResult.media;
+      products = liveResult.products;
+      source = liveResult.source;
+    }
+  } catch {
+    // Fall back cleanly
   }
 
   if (!products || products.length === 0) {
     source = "fallback";
-    products = PRODUCTS_CATALOG.map((p) => {
-      const imgMeta = resolveProductImageWithMeta(p.sku, p.image, media);
-      return {
-        sku: normalizeSku(p.sku),
-        name: p.name,
-        category: String(p.category || "כללי"),
-        unitLabel: p.unitLabel,
-        brand: p.brand || "ח. סבן",
-        ...(p.description ? { description: p.description } : {}),
-        ...(p.warehouseLocation ? { warehouseLocation: p.warehouseLocation } : {}),
-        ...(p.preferredWarehouse ? { preferredWarehouse: String(p.preferredWarehouse) } : {}),
-        ...(p.branchType ? { branchType: p.branchType } : {}),
-        ...(typeof p.unitWeightKg === "number" ? { unitWeightKg: p.unitWeightKg } : {}),
-        ...(p.unitWeight ? { unitWeight: p.unitWeight } : {}),
-        ...(typeof p.requiresPalletDeposit === "boolean"
-          ? { requiresPalletDeposit: p.requiresPalletDeposit }
-          : {}),
-        ...(typeof p.palletCapacity === "number" ? { palletCapacity: p.palletCapacity } : {}),
-        ...(p.slangKeywords ? { slangKeywords: p.slangKeywords } : {}),
-        ...(p.techSpec ? { techSpec: p.techSpec } : {}),
-        ...(p.marketingPhrase ? { marketingPhrase: p.marketingPhrase } : {}),
-        ...(p.coverageNote ? { coverageNote: p.coverageNote } : {}),
-        ...(typeof p.coveragePerUnitM2 === "number"
-          ? { coveragePerUnitM2: p.coveragePerUnitM2 }
-          : {}),
-        ...(p.applicationMethod ? { applicationMethod: p.applicationMethod } : {}),
-        ...(p.standard ? { standard: p.standard } : {}),
-        ...(p.companions ? { companions: p.companions } : {}),
-        image: imgMeta.url,
-        hasRealImage: imgMeta.hasRealImage,
-        displayDuration: p.displayDuration || 25,
-        isActive: true,
-      };
-    });
+    products = buildFallbackCatalog(media);
   }
 
   cache = {
-    at: now,
+    at: source === "fallback" ? now - (CACHE_TTL_MS - 5000) : now,
     products,
     media,
     source,

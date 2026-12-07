@@ -152,6 +152,9 @@ interface OneSignalInstance {
     appId: string;
     notifyButton?: { enable: boolean };
     allowLocalhostAsSecureOrigin?: boolean;
+    serviceWorkerOverrideForTypical?: boolean;
+    serviceWorkerParam?: { scope: string };
+    serviceWorkerPath?: string;
   }) => Promise<void>;
 }
 
@@ -167,10 +170,12 @@ function RootComponent() {
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    // Initialize OneSignal Push Notifications only on configured hosts (App ID: acc8a2bc-d54e-4261-b3d2-cc5c5f7b39d3)
+    // Initialize OneSignal Push Notifications only on configured public hosts (not admin /enrich)
     const host = window.location.hostname;
+    const isAdminEnrich = window.location.pathname.startsWith("/enrich");
     const isOneSignalAllowedHost =
-      host === "catalog-seven-rho.vercel.app" || host === "localhost" || host === "127.0.0.1";
+      !isAdminEnrich &&
+      (host === "catalog-seven-rho.vercel.app" || host === "localhost" || host === "127.0.0.1");
     if (isOneSignalAllowedHost) {
       window.OneSignalDeferred = window.OneSignalDeferred || [];
       window.OneSignalDeferred.push(async function (OneSignal: OneSignalInstance) {
@@ -181,6 +186,9 @@ function RootComponent() {
               enable: false,
             },
             allowLocalhostAsSecureOrigin: true,
+            serviceWorkerOverrideForTypical: true,
+            serviceWorkerParam: { scope: "/push/onesignal/" },
+            serviceWorkerPath: "/OneSignalSDKWorker.js",
           });
         } catch {
           // Ignore OneSignal domain/origin mismatch

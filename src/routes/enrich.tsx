@@ -1,13 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AdminAuthGate } from "@/components/admin/AdminAuthGate";
 import { KnowledgeEnrichmentWorkspace } from "@/components/admin/KnowledgeEnrichmentWorkspace";
-import { getLobbyProducts } from "@/lib/lobby.functions";
 import type { Product } from "@/lib/sku";
 
 export const Route = createFileRoute("/enrich")({
   head: () => ({
     meta: [
-      { title: "העשרת ידע 5 שלבים — מילון_לוגסטי | ח. סבן חומרי בניין" },
+      { title: "העשרת ידע 5 שלבים — מילון_לוגיסטי | ח. סבן חומרי בניין" },
       {
         name: "description",
         content:
@@ -16,20 +15,10 @@ export const Route = createFileRoute("/enrich")({
       { name: "robots", content: "noindex,nofollow" },
     ],
   }),
-  loader: async () => {
-    try {
-      const res = await getLobbyProducts();
-      return {
-        products: res.products,
-        source: res.source,
-      };
-    } catch {
-      return {
-        products: [] as Product[],
-        source: "fallback",
-      };
-    }
-  },
+  loader: () => ({
+    products: [] as Product[],
+    source: "client_sync",
+  }),
   component: EnrichRoutePage,
 });
 

@@ -111,8 +111,59 @@ export function KnowledgeEnrichmentWorkspace({
   const [copiedCategoryName, setCopiedCategoryName] = useState<string | null>(null);
 
   useEffect(() => {
-    persistCatalogCache(products, dataSource);
+    if (products.length > 0) {
+      persistCatalogCache(products, dataSource);
+    }
   }, [products, dataSource]);
+
+  useEffect(() => {
+    if (initialProducts.length > 0 && initialSource !== "fallback") return;
+    let cancelled = false;
+
+    // 1. Instant 0ms local cache hydration if available
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(SABAN_CATALOG_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { products?: Product[]; source?: string };
+          if (Array.isArray(parsed.products) && parsed.products.length > 0) {
+            setProducts(parsed.products);
+            setDataSource(parsed.source || "cache");
+            setSelectedSku((prev) => prev || parsed.products?.[0]?.sku || "");
+          }
+        }
+      } catch {
+        // Ignore invalid local storage JSON
+      }
+    }
+
+    // 2. Fetch live מילון_לוגסטי in background
+    setIsRefreshingCatalog(true);
+    void (async () => {
+      try {
+        const mod = await import("@/lib/lobby.functions");
+        const res = await mod.getLobbyProducts();
+        if (!cancelled && res?.products?.length) {
+          setProducts(res.products);
+          setDataSource(res.source);
+          persistCatalogCache(res.products, res.source);
+          setSelectedSku((prev) => prev || res.products[0]?.sku || "");
+        }
+      } catch {
+        if (!cancelled) {
+          toast.error("לא ניתן היה לטעון את הקטלוג מגליון מילון_לוגסטי");
+        }
+      } finally {
+        if (!cancelled) {
+          setIsRefreshingCatalog(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProducts.length, initialSource]);
 
   const handleRefreshCatalog = useCallback(async () => {
     setIsRefreshingCatalog(true);
@@ -123,6 +174,7 @@ export function KnowledgeEnrichmentWorkspace({
         setProducts(res.products);
         setDataSource(res.source);
         persistCatalogCache(res.products, res.source);
+        setSelectedSku((prev) => prev || res.products[0]?.sku || "");
         toast.success(
           `הקטלוג רוענן ממילון_לוגסטי (${res.products.length.toLocaleString()} מוצרים)`,
         );
@@ -1423,6 +1475,13 @@ export function KnowledgeEnrichmentWorkspace({
                   </div>
                 )}
               </>
+            ) : isRefreshingCatalog && products.length === 0 ? (
+              <div className="rounded-3xl bg-white border border-slate-200 p-12 text-center space-y-2">
+                <Loader2 className="size-8 animate-spin text-[#f59e0b] mx-auto" />
+                <p className="text-sm font-bold text-slate-700">
+                  טוען נתוני מילון_לוגיסט בזמן אמת...
+                </p>
+              </div>
             ) : (
               <div className="rounded-3xl bg-white border border-slate-200 p-12 text-center space-y-2">
                 <Package className="size-10 text-slate-300 mx-auto" />
