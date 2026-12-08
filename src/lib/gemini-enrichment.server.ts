@@ -1,5 +1,5 @@
 // ============================================================================
-// Server-Side 5-Step Product Knowledge Automation Engine (מילון_לוגסטי)
+// Server-Side 5-Step Product Knowledge Automation & Media/Sales Discovery Engine
 // Uses @google/genai with gemini-4-hydrogen + Google Search Grounding
 // ============================================================================
 
@@ -13,8 +13,12 @@ import type {
   GroundingSource,
   MandatoryPreStep,
   ProductFiveStepEnrichment,
+  ProductMediaAndDocs,
+  SalesEngineLayer,
   ValidatedComplementaryProduct,
+  VerificationStatus,
 } from "@/types/enrichment";
+import { detectPreferredManufacturer, extractDomainFromUrl } from "./product-relationships";
 import { normalizeSku, skusMatch, type Product } from "./sku";
 
 export type {
@@ -71,7 +75,7 @@ export function buildCatalogIndexText(catalog: Product[], targetProduct?: Produc
   scored.sort((a, b) => b.score - a.score);
 
   return scored
-    .slice(0, 95)
+    .slice(0, 100)
     .map(({ p }) => {
       const weightStr =
         typeof p.unitWeightKg === "number" && p.unitWeightKg > 0 ? `${p.unitWeightKg}kg` : "0kg";
@@ -105,6 +109,15 @@ function asString(val: unknown, fallback = ""): string {
 function asStringArray(val: unknown): string[] {
   if (!Array.isArray(val)) return [];
   return val.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean);
+}
+
+function asHttpUrl(val: unknown): string {
+  const str = asString(val);
+  if (!str) return "";
+  if (str.startsWith("https://") || str.startsWith("http://")) {
+    return str.slice(0, 1000);
+  }
+  return "";
 }
 
 function asPositiveWeight(val: unknown, fallback: number): number {
@@ -142,7 +155,7 @@ function extractGroundingSources(response: unknown): GroundingSource[] {
       title: chunk?.web?.title?.trim() || uri,
     });
   }
-  return sources.slice(0, 8);
+  return sources.slice(0, 10);
 }
 
 export function buildEnrichedSheetText(params: {
@@ -189,6 +202,11 @@ export function buildEnrichedSheetText(params: {
     techParts.push(`אזהרות: ${step4.criticalWarnings.join(" | ")}`);
   }
   techParts.push(`לוגיסטיקה: ${step3.fiveTonTruckRule}`);
+  if (step5.requiredFromCatalog && step5.requiredFromCatalog.length > 0) {
+    techParts.push(
+      `מוצרי_חובה: ${step5.requiredFromCatalog.map((m) => m.formattedTag).join(", ")}`,
+    );
+  }
   if (step5.matchedFromCatalog.length > 0) {
     techParts.push(`משלימים: ${step5.matchedFromCatalog.map((m) => m.formattedTag).join(", ")}`);
   }
@@ -218,9 +236,9 @@ export async function runFiveStepProductEnrichment(params: {
     .join(" | ");
 
   const prompt = `אתה מומחה חומרי בניין, תקנים ישראליים ולוגיסטיקה של "ח. סבן חומרי בניין (1994) בע״מ".
-תפקידך להפעיל את **מנוע אוטומציית ידע 5 שלבים** עבור המוצר שלהלן מתוך גליון מילון_לוגסטי, תוך שימוש בחיפוש גוגל (Google Search) לאימות דפי יצרן (נשר, תרמוקיר, סיקה, טמבור, נירלט, קנאוף, כרמית מיסטר פיקס, איטונג, אשטרום וכו'), תקנים ישראליים (ת"י), כושרי כיסוי, יחסי ערבוב ומשקלי יחידה אמיתיים.
+תפקידך להפעיל את **מנוע אימות והעשרת ידע 5 שלבים** עבור המוצר שלהלן מתוך טאב מילון_לוגיסט, תוך שימוש בחיפוש גוגל (Google Search) לאימות מול דפי יצרן רשמיים (Sika, תרמוקיר, כרמית מיסטר פיקס, טמבור, נירלט, Knauf, נשר, איטונג), מפרטי TDS/הוראות יישום, תקנים ישראליים (ת"י), משקלי יחידה, סרטוני הדרכה רלוונטיים, וידע מכירתי לנציג דלפק (ללא מחירים).
 
-פרטי המוצר הנוכחיים בגליון (מילון_לוגסטי):
+פרטי המוצר הנוכחיים בגליון (מילון_לוגיסט):
 - מק"ט: ${product.sku}
 - שם רשמי (קומקס): ${product.name}
 - קטגוריה: ${product.category}
@@ -229,52 +247,81 @@ export async function runFiveStepProductEnrichment(params: {
 - מחסן משויך: ${product.preferredWarehouse || "סניף החרש 10"}
 - ערך קיים בעמודת סלנג/מידע טכני: ${currentCombined || "ריק"}
 
-אינדקס הקטלוג החי של מילון_לוגסטי (sku | שם רשמי | קטגוריה | יחידה | משקל):
+אינדקס הקטלוג החי של מילון_לוגיסט (sku | שם רשמי | קטגוריה | יחידה | משקל):
 ${catalogIndex}
 
-בצע את 5 השלבים בדיוק רב והחזר תשובה בפורמט JSON תקין בלבד (ללא טקסט מסביב):
+החזר תשובה בפורמט JSON תקין בלבד (ללא טקסט מסביב):
 {
   "step1Identity": {
-    "manufacturer": "שם היצרן המדויק",
+    "manufacturer": "שם היצרן המאומת בלבד (אל תנחש לפי דמיון חלקי בשם! אם לא בטוח ציין לא זוהה)",
+    "manufacturerConfidence": 0.9,
     "productLine": "סדרה/קו מוצרים",
     "unitOfMeasure": "${product.unitLabel}",
     "hebrewSlang": ["כינוי שטח 1", "כינוי קבלנים 2", "כינוי 3"],
     "arabicKeywords": ["مرادف عربي 1", "كلمة بحث 2", "כגון اسمنت / طينة / غراء سيراميك / جبس / روبة"]
   },
   "step2Technical": {
-    "israeliStandard": "תקן ישראלי מדויק כגון ת\\"י 4004 או ת\\"י 1",
+    "israeliStandard": "תקן ישראלי מדויק כגון ת\\"י 4004 או ת\\"י 1 (רק אם מאומת)",
     "gradeClass": "דרגת חוזק/סיווג כגון C2TE S1 או CEM II/B-LL 42.5N",
     "coverageRate": "כושר כיסוי ליחידה / למ\\"ר / לעובי יישום",
     "mixingRatio": "יחס ערבוב מים/דבק",
-    "manufacturerUrl": "קישור מאומת לדף היצרן או קובץ מפרט מהחיפוש"
+    "manufacturerUrl": "קישור מאומת לדף היצרן מתוצאות החיפוש",
+    "technicalSheetUrl": "קישור ישיר לדף מפרט טכני / TDS רשמי (אם קיים)",
+    "installationGuideUrl": "קישור להוראות יישום רשמיות (אם קיים)"
+  },
+  "mediaAndDocs": {
+    "imageUrl": "קישור ישיר לתמונת מוצר רשמית של היצרן מהחיפוש (או ריק — אל תמציא)",
+    "videoUrl": "קישור ישיר לסרטון הדרכת יישום רשמי/רלוונטי למוצר או שיטת היישום (או ריק — לעולם אל תמציא קישור!)"
   },
   "step3Logistics": {
     "weightKg": 25,
-    "weightSourceNote": "הסבר קצר על משקל היחידה (${product.unitLabel}) וכמה יחידות במשטח אם רלוונטי",
-    "palletUnitsCount": "מספר יחידות במשטח או ציין ללא משטח",
-    "fiveTonTruckRule": "הסבר מדויק לגבי כלל 5 טון (5,000 ק\\"ג): עד 5 טון שיבוץ למשאית פלטה (עלי), מעל 5 טון חובת משאית מנוף (חכמת)"
+    "weightSourceNote": "מקור משקל היחידה (${product.unitLabel})",
+    "palletUnitsCount": "מספר יחידות במשטח או ללא נתון משטח",
+    "fiveTonTruckRule": "כלל 5 טון: עד 5,000 ק\\"ג משאית פלטה (עלי), מעל 5,000 ק\\"ג חובת מנוף (חכמת)"
   },
   "step4Application": {
     "surfacePrep": ["שלב 1 הכנת תשתית", "שלב 2 יישום", "שלב 3 גימור"],
-    "primerAndWaterRatio": "הנחיות פריימר ויחס מים מדויק",
-    "curingAndOpenTime": "זמן פתיחה, זמן עבודה וזמן ייבוש/התייצבות",
-    "criticalWarnings": ["אזהרת בטיחות/תאימות קריטית כגון אסור לערבב עם גבס"],
+    "primerAndWaterRatio": "הנחיות פריימר מותנה תשתית ויחס מים מדויק",
+    "curingAndOpenTime": "זמן פתיחה, זמן עבודה וזמן ייבוש",
+    "criticalWarnings": ["אזהרת בטיחות/אי-תאימות קריטית"],
     "mandatoryPreSteps": [
-      { "step": "פעולה מקדימה נדרשת (חובה_לפני)", "riskIfSkipped": "הסיכון ההנדסי אם מדלגים" }
+      { "step": "פעולה מקדימה נדרשת (חובה_לפני)", "riskIfSkipped": "הסיכון ההנדסי" }
     ]
   },
   "step5Complementary": {
-    "matchedSkus": [
-      { "sku": "מקט קיים בדיוק מתוך האינדקס למעלה", "reason": "מדוע נדרש להשלמת המערכת" }
+    "requiredSkus": [
+      {
+        "sku": "מקט קיים באינדקס בלבד",
+        "reason": "מדוע היצרן מחייב מוצר זה",
+        "applicationCondition": "באיזה תנאי/תשתית הוא חובה (לדוגמה: פריימר רק על בטון חלק/תשתית סופגת)"
+      }
     ],
-    "missingCatalogNotes": ["הערה אם חסר פריט משלים חיוני שאינו מופיע בקטלוג מילון_לוגסטי"]
+    "matchedSkus": [
+      {
+        "sku": "מקט קיים בדיוק באינדקס למעלה",
+        "reason": "מדוע נדרש להשלמת המערכת",
+        "applicationCondition": "מתי להציע ללקוח"
+      }
+    ],
+    "missingCatalogNotes": ["הערה אם חסר פריט משלים חיוני שאינו מופיע בקטלוג מילון_לוגיסט"]
+  },
+  "salesEngine": {
+    "whatItDoes": "מה המוצר עושה במשפט ברור",
+    "targetCustomer": "למי הוא מתאים",
+    "questionsToAsk": ["שאלה 1 שנציג שואל את הלקוח לפני המלצה", "שאלה 2"],
+    "contraindications": ["מתי אסור להשתמש במוצר"],
+    "commonMistakes": ["טעות יישום נפוצה בשטח שיש להזהיר ממנה"],
+    "mandatorySummary": "סיכום מוצר חובה",
+    "complementarySummary": "סיכום מוצרים משלימים",
+    "solutionPitch": "הסבר קצר לנציג איך להציג ללקוח פתרון שלם (ללא מחירים)"
   }
 }
 
 כללים קריטיים:
-1. ב-step5Complementary.matchedSkus מותר לבחור אך ורק מק"טים שמופיעים בפועל באינדקס של מילון_לוגסטי למעלה (ואסור לכלול את המק"ט של המוצר עצמו ${product.sku}).
-2. weightKg חייב להיות מספר חיובי מדויק ליחידה בודדת (${product.unitLabel}) ולא למשטח שלם (אלא אם היחידה היא משטח/בלה).
-3. אל תכלול מחירים או סכומי כסף בשום שדה.`;
+1. אסור להמציא מק"טים, מפרטים, תקנים, משקלים או קישורי וידאו/תמונה! אם אינך מוצא קישור או סרטון מאומת — השאר מחרוזת ריקה "".
+2. ב-requiredSkus וב-matchedSkus מותר לבחור אך ורק מק"טים שמופיעים בפועל באינדקס מילון_לוגיסט למעלה (ולא ${product.sku}).
+3. לעולם אל תסמן פריימר כחובה לכל חומר איטום באופן גורף — רק אם הוראת יצרן מאומתת דורשת זאת לתשתית מסוימת.
+4. אין לכלול מחירים או סכומי כסף בשום שדה.`;
 
   const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
   let modelUsed: string = candidateModels[0];
@@ -313,7 +360,6 @@ ${catalogIndex}
           msg.includes("RESOURCE_EXHAUSTED") ||
           msg.toLowerCase().includes("quota");
         if (isQuotaOrRateLimit) {
-          // Brief backoff before rotating key / trying lighter model
           await new Promise((r) => setTimeout(r, 850));
           continue;
         }
@@ -330,7 +376,7 @@ ${catalogIndex}
       rawErr.toLowerCase().includes("quota")
     ) {
       throw new Error(
-        "מכסת הבקשות של מפתח ה-Gemini API (429 RESOURCE_EXHAUSTED) מוצתה כעת. יש לבדוק את המכסה והחיוב ב-Google AI Studio (ai.dev/rate-limit) או להגדיר מפתח נוסף/בתשלום במשתני הסביבה ב-Vercel (GEMINI_API_KEY / GEMINI_API_KEYS).",
+        "מכסת הבקשות של מפתח ה-Gemini API (429 RESOURCE_EXHAUSTED) מוצתה כעת. יש לבדוק את המכסה והחיוב ב-Google AI Studio או להגדיר מפתח נוסף ב-GEMINI_API_KEY.",
       );
     }
     throw lastError instanceof Error ? lastError : new Error("שגיאה בקריאת מודל הידע של Gemini.");
@@ -346,9 +392,11 @@ ${catalogIndex}
 
   const rawStep1 = (parsed["step1Identity"] || {}) as Record<string, unknown>;
   const rawStep2 = (parsed["step2Technical"] || {}) as Record<string, unknown>;
+  const rawMedia = (parsed["mediaAndDocs"] || {}) as Record<string, unknown>;
   const rawStep3 = (parsed["step3Logistics"] || {}) as Record<string, unknown>;
   const rawStep4 = (parsed["step4Application"] || {}) as Record<string, unknown>;
   const rawStep5 = (parsed["step5Complementary"] || {}) as Record<string, unknown>;
+  const rawSales = (parsed["salesEngine"] || {}) as Record<string, unknown>;
 
   const fallbackWeight =
     typeof product.unitWeightKg === "number" && product.unitWeightKg > 0 ? product.unitWeightKg : 0;
@@ -357,11 +405,29 @@ ${catalogIndex}
   const requiresCraneAlert = weightKg >= 1000;
 
   const firstVerifiedUrl = groundingSources[0]?.uri || "";
-  const rawMfgUrl = asString(rawStep2["manufacturerUrl"]);
-  const manufacturerUrl = rawMfgUrl.startsWith("http") ? rawMfgUrl : firstVerifiedUrl;
+  const rawMfgUrl = asHttpUrl(rawStep2["manufacturerUrl"]);
+  const manufacturerUrl = rawMfgUrl || firstVerifiedUrl;
+  const technicalSheetUrl = asHttpUrl(rawStep2["technicalSheetUrl"]) || manufacturerUrl;
+  const installationGuideUrl = asHttpUrl(rawStep2["installationGuideUrl"]);
+  const sourceDomain = extractDomainFromUrl(technicalSheetUrl || manufacturerUrl);
+
+  const aiMfg = asString(rawStep1["manufacturer"]);
+  const detectedFromName = detectPreferredManufacturer(product.name);
+  const rawConfidence = Number(rawStep1["manufacturerConfidence"]);
+  const manufacturerConfidence = Number.isFinite(rawConfidence)
+    ? Math.max(0, Math.min(1, rawConfidence))
+    : detectedFromName.isPreferred
+      ? 0.9
+      : 0.6;
+  const manufacturer =
+    aiMfg && aiMfg !== "לא זוהה" ? aiMfg : detectedFromName.manufacturer || product.brand || "";
+
+  const nowIso = new Date().toISOString();
 
   const step1Identity: EnrichmentStep1Identity = {
-    manufacturer: asString(rawStep1["manufacturer"], product.brand || "יצרן תקני"),
+    manufacturer: manufacturer || "נדרש אימות יצרן",
+    manufacturerConfidence,
+    manufacturerVerified: Boolean(manufacturer && manufacturerUrl && groundingSources.length > 0),
     productLine: asString(rawStep1["productLine"], product.category || ""),
     unitOfMeasure: asString(rawStep1["unitOfMeasure"], product.unitLabel || "יחידה"),
     hebrewSlang: asStringArray(rawStep1["hebrewSlang"]),
@@ -369,11 +435,14 @@ ${catalogIndex}
   };
 
   const step2Technical: EnrichmentStep2Technical = {
-    israeliStandard: asString(rawStep2["israeliStandard"], "תקן ישראלי מאומת"),
+    israeliStandard: asString(rawStep2["israeliStandard"], ""),
     gradeClass: asString(rawStep2["gradeClass"]),
     coverageRate: asString(rawStep2["coverageRate"]),
     mixingRatio: asString(rawStep2["mixingRatio"]),
     manufacturerUrl,
+    technicalSheetUrl,
+    installationGuideUrl,
+    sourceDomain,
   };
 
   const defaultTruckRule =
@@ -408,32 +477,97 @@ ${catalogIndex}
     mandatoryPreSteps,
   };
 
-  // Strict server-side verification against live מילון_לוגסטי catalog
+  const hasGroundedSource = groundingSources.length > 0 && Boolean(manufacturerUrl);
+  const verificationStatus: VerificationStatus = hasGroundedSource ? "VERIFIED" : "UNVERIFIED";
+
+  // Validate BOTH requiredSkus and matchedSkus strictly against live מילון_לוגיסט catalog
+  const seenSkus = new Set<string>();
+  const requiredFromCatalog: ValidatedComplementaryProduct[] = [];
+  const matchedFromCatalog: ValidatedComplementaryProduct[] = [];
+
+  const rawRequired = Array.isArray(rawStep5["requiredSkus"])
+    ? (rawStep5["requiredSkus"] as Array<Record<string, unknown>>)
+    : [];
+  for (const candidate of rawRequired) {
+    const candidateSku = normalizeSku(candidate?.["sku"]);
+    if (!candidateSku || skusMatch(candidateSku, product.sku)) continue;
+    const realProduct = catalog.find((p) => skusMatch(p.sku, candidateSku));
+    if (!realProduct) continue;
+    const normReal = normalizeSku(realProduct.sku);
+    if (seenSkus.has(normReal)) continue;
+    seenSkus.add(normReal);
+
+    requiredFromCatalog.push({
+      sku: realProduct.sku,
+      officialName: realProduct.name,
+      reason: asString(candidate?.["reason"], "מוצר חובה לפי הוראת היצרן"),
+      applicationCondition: asString(
+        candidate?.["applicationCondition"],
+        "חובה בהתאם לתשתית/הוראת היישום",
+      ),
+      formattedTag: `[${realProduct.name} | מק"ט: ${realProduct.sku}]`,
+      relationshipType: "REQUIRED",
+      verificationStatus,
+      confidenceScore: verificationStatus === "VERIFIED" ? 90 : 70,
+    });
+  }
+
   const rawMatched = Array.isArray(rawStep5["matchedSkus"])
     ? (rawStep5["matchedSkus"] as Array<Record<string, unknown>>)
     : [];
-  const seenSkus = new Set<string>();
-  const matchedFromCatalog: ValidatedComplementaryProduct[] = [];
-
   for (const candidate of rawMatched) {
     const candidateSku = normalizeSku(candidate?.["sku"]);
     if (!candidateSku || skusMatch(candidateSku, product.sku)) continue;
     const realProduct = catalog.find((p) => skusMatch(p.sku, candidateSku));
     if (!realProduct) continue;
-    if (seenSkus.has(realProduct.sku)) continue;
-    seenSkus.add(realProduct.sku);
+    const normReal = normalizeSku(realProduct.sku);
+    if (seenSkus.has(normReal)) continue;
+    seenSkus.add(normReal);
 
     matchedFromCatalog.push({
       sku: realProduct.sku,
       officialName: realProduct.name,
       reason: asString(candidate?.["reason"], "מוצר משלים תואם מערכת"),
+      applicationCondition: asString(candidate?.["applicationCondition"], "מומלץ להשלמת העבודה"),
       formattedTag: `[${realProduct.name} | מק"ט: ${realProduct.sku}]`,
+      relationshipType: "COMPLEMENTARY",
+      verificationStatus,
+      confidenceScore: verificationStatus === "VERIFIED" ? 88 : 68,
     });
   }
 
   const step5Complementary: EnrichmentStep5Complementary = {
+    requiredFromCatalog,
     matchedFromCatalog,
     missingCatalogNotes: asStringArray(rawStep5["missingCatalogNotes"]),
+  };
+
+  const mediaAndDocs: ProductMediaAndDocs = {
+    imageUrl:
+      asHttpUrl(rawMedia["imageUrl"]) ||
+      (product.hasRealImage && product.image ? product.image : ""),
+    videoUrl: asHttpUrl(rawMedia["videoUrl"]) || product.videoUrl || product.mediaUrl || "",
+    technicalSheetUrl,
+    installationGuideUrl,
+    sourceDomain,
+    verifiedAt: hasGroundedSource ? nowIso : "",
+  };
+
+  const salesEngine: SalesEngineLayer = {
+    whatItDoes: asString(rawSales["whatItDoes"], `${product.name} (${product.category})`),
+    targetCustomer: asString(rawSales["targetCustomer"], "קבלנים ואנשי מקצוע"),
+    questionsToAsk: asStringArray(rawSales["questionsToAsk"]),
+    contraindications: asStringArray(rawSales["contraindications"]),
+    commonMistakes: asStringArray(rawSales["commonMistakes"]),
+    mandatorySummary: asString(
+      rawSales["mandatorySummary"],
+      requiredFromCatalog.map((r) => r.formattedTag).join(", ") || "לפי תנאי תשתית",
+    ),
+    complementarySummary: asString(
+      rawSales["complementarySummary"],
+      matchedFromCatalog.map((m) => m.formattedTag).join(", "),
+    ),
+    solutionPitch: asString(rawSales["solutionPitch"]),
   };
 
   const enrichedText = buildEnrichedSheetText({
@@ -444,6 +578,10 @@ ${catalogIndex}
     step5: step5Complementary,
   });
 
+  const allCompSkus = Array.from(
+    new Set([...requiredFromCatalog.map((r) => r.sku), ...matchedFromCatalog.map((m) => m.sku)]),
+  );
+
   return {
     sku: product.sku,
     officialName: product.name,
@@ -452,11 +590,14 @@ ${catalogIndex}
     step3Logistics,
     step4Application,
     step5Complementary,
+    mediaAndDocs,
+    salesEngine,
+    verificationStatus,
     weightKg,
-    complementarySkus: matchedFromCatalog.map((m) => m.sku),
+    complementarySkus: allCompSkus,
     enrichedText,
     groundingSources,
     modelUsed,
-    generatedAt: new Date().toISOString(),
+    generatedAt: nowIso,
   };
 }

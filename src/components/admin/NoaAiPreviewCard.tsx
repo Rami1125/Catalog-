@@ -1,9 +1,14 @@
 import {
   AlertTriangle,
+  Ban,
+  BookOpen,
   Bot,
+  Briefcase,
   CheckCircle2,
+  ExternalLink,
   Film,
   Image as ImageIcon,
+  Layers,
   Loader2,
   MapPin,
   Save,
@@ -15,10 +20,18 @@ import {
 import { useEffect, useState } from "react";
 import { buildNoaAiPreviewData, computeProductMetrics } from "@/lib/enrichment-metrics";
 import type { Product } from "@/lib/sku";
+import type {
+  EnrichmentScoreComponentKey,
+  EnrichmentWorkflowStatus,
+  ProductCloudEnrichmentDoc,
+  ProductRelationship,
+} from "@/types/enrichment";
 
 interface NoaAiPreviewCardProps {
   product: Product;
   catalog: Product[];
+  cloudDoc?: ProductCloudEnrichmentDoc;
+  storedRelationships?: ProductRelationship[];
   onSaveDirect: (payload: {
     sku: string;
     weightKg: number;
@@ -26,11 +39,18 @@ interface NoaAiPreviewCardProps {
     complementarySkus: string[];
     imageUrl: string;
     videoUrl: string;
+    manufacturer?: string;
+    technicalSheetUrl?: string;
+    installationGuideUrl?: string;
+    workflowStatus?: EnrichmentWorkflowStatus;
   }) => Promise<boolean>;
-  onSelectSku: (sku: string) => void;
+  onToggleNotApplicable?: (sku: string, key: EnrichmentScoreComponentKey) => void;
+  onInspectRelatedSku: (relatedSku: string, baseSku: string) => void;
+  onOpenSmartComplement?: (product: Product) => void;
 }
 
-function getCombinedEditableText(p: Product): string {
+function getCombinedEditableText(p: Product, cloudDoc?: ProductCloudEnrichmentDoc): string {
+  if (cloudDoc?.enrichedText?.trim()) return cloudDoc.enrichedText.trim();
   const slang = (p.slangKeywords || "").trim();
   const tech = (p.techSpec || "").trim();
   if (slang && tech) return `${slang} | מידע טכני: ${tech}`;
@@ -41,29 +61,61 @@ function getCombinedEditableText(p: Product): string {
 export function NoaAiPreviewCard({
   product,
   catalog,
+  cloudDoc,
+  storedRelationships,
   onSaveDirect,
-  onSelectSku,
+  onToggleNotApplicable,
+  onInspectRelatedSku,
+  onOpenSmartComplement,
 }: NoaAiPreviewCardProps) {
-  const metrics = computeProductMetrics(product, catalog);
-  const noaPreview = buildNoaAiPreviewData(product, catalog);
+  const metrics = computeProductMetrics(product, catalog, {
+    ...(cloudDoc ? { cloudDoc } : {}),
+    ...(storedRelationships ? { storedRelationships } : {}),
+  });
+  const noaPreview = buildNoaAiPreviewData(product, catalog, {
+    ...(cloudDoc ? { cloudDoc } : {}),
+    ...(storedRelationships ? { storedRelationships } : {}),
+  });
 
-  const [weightKg, setWeightKg] = useState<number>(product.unitWeightKg ?? 0);
-  const [imageUrl, setImageUrl] = useState<string>(
-    product.hasRealImage && product.image ? product.image : "",
+  const [previewMode, setPreviewMode] = useState<"noa_chat" | "sales_rep">("noa_chat");
+  const [weightKg, setWeightKg] = useState<number>(cloudDoc?.weightKg ?? product.unitWeightKg ?? 0);
+  const [manufacturer, setManufacturer] = useState<string>(
+    cloudDoc?.manufacturer || product.brand || "",
   );
-  const [videoUrl, setVideoUrl] = useState<string>(product.videoUrl || product.mediaUrl || "");
-  const [enrichedText, setEnrichedText] = useState<string>(getCombinedEditableText(product));
-  const [saving, setSaving] = useState(false);
+  const [technicalSheetUrl, setTechnicalSheetUrl] = useState<string>(
+    cloudDoc?.mediaAndDocs.technicalSheetUrl || product.tdsUrl || product.manufacturerUrl || "",
+  );
+  const [installationGuideUrl, setInstallationGuideUrl] = useState<string>(
+    cloudDoc?.mediaAndDocs.installationGuideUrl || "",
+  );
+  const [imageUrl, setImageUrl] = useState<string>(
+    cloudDoc?.mediaAndDocs.imageUrl || (product.hasRealImage && product.image ? product.image : ""),
+  );
+  const [videoUrl, setVideoUrl] = useState<string>(
+    cloudDoc?.mediaAndDocs.videoUrl || product.videoUrl || product.mediaUrl || "",
+  );
+  const [enrichedText, setEnrichedText] = useState<string>(
+    getCombinedEditableText(product, cloudDoc),
+  );
+  const [savingMode, setSavingMode] = useState<"draft" | "approve" | null>(null);
 
   useEffect(() => {
-    setWeightKg(product.unitWeightKg ?? 0);
-    setImageUrl(product.hasRealImage && product.image ? product.image : "");
-    setVideoUrl(product.videoUrl || product.mediaUrl || "");
-    setEnrichedText(getCombinedEditableText(product));
-  }, [product]);
+    setWeightKg(cloudDoc?.weightKg ?? product.unitWeightKg ?? 0);
+    setManufacturer(cloudDoc?.manufacturer || product.brand || "");
+    setTechnicalSheetUrl(
+      cloudDoc?.mediaAndDocs.technicalSheetUrl || product.tdsUrl || product.manufacturerUrl || "",
+    );
+    setInstallationGuideUrl(cloudDoc?.mediaAndDocs.installationGuideUrl || "");
+    setImageUrl(
+      cloudDoc?.mediaAndDocs.imageUrl ||
+        (product.hasRealImage && product.image ? product.image : ""),
+    );
+    setVideoUrl(cloudDoc?.mediaAndDocs.videoUrl || product.videoUrl || product.mediaUrl || "");
+    setEnrichedText(getCombinedEditableText(product, cloudDoc));
+  }, [product, cloudDoc]);
 
-  const handleSave = async () => {
-    setSaving(true);
+  const handleSave = async (workflowStatus: EnrichmentWorkflowStatus) => {
+    setSavingMode(workflowStatus === "APPROVED" ? "approve" : "draft");
     await onSaveDirect({
       sku: product.sku,
       weightKg,
@@ -71,12 +123,16 @@ export function NoaAiPreviewCard({
       complementarySkus: metrics.verifiedComplementary.map((v) => v.sku),
       imageUrl,
       videoUrl,
+      manufacturer,
+      technicalSheetUrl,
+      installationGuideUrl,
+      workflowStatus,
     });
-    setSaving(false);
+    setSavingMode(null);
   };
 
   const scoreTone =
-    metrics.score >= 80
+    metrics.score >= 85
       ? "bg-[#047857] text-white"
       : metrics.score >= 50
         ? "bg-[#f59e0b] text-[#0f172a]"
@@ -84,187 +140,372 @@ export function NoaAiPreviewCard({
 
   return (
     <div className="space-y-4">
-      {/* 5-Pillar Professionalism Score Breakdown */}
-      <div className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
+      {/* 9-Pillar Weighted Knowledge Score & Sub-Scores */}
+      <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
             <span className="text-[11px] font-bold text-slate-500 block">
-              מדד מקצועיות מוצר בזמן אמת (מילון_לוגסטי)
+              מדד ידע משוקלל ואימות מקורות (מילון_לוגיסט)
             </span>
             <h3 className="text-base font-black text-[#0f172a]">
               {product.name}{" "}
               <span className="font-mono text-xs text-slate-500">({product.sku})</span>
             </h3>
+            <div className="flex items-center gap-3 mt-1 text-[11px] text-slate-600 tabular-nums flex-wrap">
+              <span>
+                שלמות מידע:{" "}
+                <strong className="text-[#0f172a]">{metrics.weighted.completenessScore}%</strong>
+              </span>
+              <span>·</span>
+              <span>
+                אמינות מקורות:{" "}
+                <strong className="text-[#0f172a]">
+                  {metrics.weighted.sourceReliabilityScore}%
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                התאמת מוצרים:{" "}
+                <strong className="text-[#0f172a]">
+                  {metrics.weighted.relationshipMatchScore}%
+                </strong>
+              </span>
+              <span>·</span>
+              <span
+                className={`font-bold ${
+                  metrics.verificationStatus === "VERIFIED" ? "text-[#047857]" : "text-amber-700"
+                }`}
+              >
+                {metrics.verificationStatus === "VERIFIED"
+                  ? "מאומת מקור יצרן"
+                  : "ממתין לאימות יצרן"}
+              </span>
+            </div>
           </div>
-          <span className={`px-3 py-1.5 rounded-2xl text-sm font-black tabular-nums ${scoreTone}`}>
-            {metrics.score}% מקצועיות
-          </span>
+
+          <div className="flex items-center gap-2">
+            {onOpenSmartComplement && (
+              <button
+                type="button"
+                onClick={() => onOpenSmartComplement(product)}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0f172a] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Layers className="size-3.5 text-[#047857]" />
+                <span>הצג פתרון משלים</span>
+              </button>
+            )}
+            <span className={`px-3 py-1.5 rounded-xl text-sm font-black tabular-nums ${scoreTone}`}>
+              {metrics.score}% משוקלל
+            </span>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-          {[
-            { label: "1. משקל + 5 טון", val: metrics.breakdown.weightScore, max: 20 },
-            { label: "2. יישום ובטיחות", val: metrics.breakdown.applicationScore, max: 20 },
-            { label: "3. סלנג/ערבית/משלים", val: metrics.breakdown.slangAndCompScore, max: 20 },
-            { label: "4. מדיה (תמונה/וידאו)", val: metrics.breakdown.mediaScore, max: 20 },
-            { label: "5. מפרט טכני וכיסוי", val: metrics.breakdown.specScore, max: 20 },
-          ].map((pillar) => (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+          {metrics.weighted.components.map((comp) => (
             <div
-              key={pillar.label}
-              className={`rounded-xl border p-2 ${
-                pillar.val >= pillar.max
-                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
-                  : pillar.val > 0
-                    ? "bg-amber-50/70 border-amber-200 text-amber-900"
-                    : "bg-rose-50/60 border-rose-200 text-rose-900"
+              key={comp.key}
+              className={`rounded-xl border p-2.5 flex flex-col justify-between gap-1.5 ${
+                !comp.applicable
+                  ? "bg-slate-50 border-slate-200 text-slate-500"
+                  : comp.completenessPct >= 100 && comp.verified
+                    ? "bg-emerald-50/60 border-emerald-200 text-emerald-950"
+                    : comp.completenessPct > 0
+                      ? "bg-amber-50/60 border-amber-200 text-amber-950"
+                      : "bg-rose-50/50 border-rose-200 text-rose-950"
               }`}
             >
-              <span className="block font-bold truncate">{pillar.label}</span>
-              <strong className="font-mono tabular-nums text-xs">
-                {pillar.val}/{pillar.max}
-              </strong>
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-bold truncate">{comp.label}</span>
+                <span className="font-mono font-black tabular-nums shrink-0">
+                  {comp.applicable ? `${comp.earnedPct}/${comp.weightPct}%` : "N/A"}
+                </span>
+              </div>
+              <p className="text-[10px] opacity-80 line-clamp-1" title={comp.reason}>
+                {comp.reason}
+              </p>
+              {onToggleNotApplicable && (
+                <button
+                  type="button"
+                  onClick={() => onToggleNotApplicable(product.sku, comp.key)}
+                  className="self-start text-[10px] font-bold underline opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  {comp.applicable ? "סמן כ-לא רלוונטי (N/A)" : "החזר לחישוב פעיל"}
+                </button>
+              )}
             </div>
           ))}
         </div>
       </div>
 
-      {/* Live "Noa AI" Contractor Chat Preview */}
-      <div className="rounded-3xl bg-[#0f172a] text-white border border-slate-800 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+      {/* Live Preview Switcher: Noa AI Chat vs Sales Engine Card */}
+      <div className="rounded-2xl bg-[#0f172a] text-white border border-slate-800 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
-            <span className="size-8 rounded-xl bg-[#f59e0b] text-[#0f172a] flex items-center justify-center">
-              <Bot className="size-4" />
+            <span className="size-8 rounded-lg bg-[#f59e0b] text-[#0f172a] flex items-center justify-center">
+              {previewMode === "noa_chat" ? (
+                <Bot className="size-4" />
+              ) : (
+                <Briefcase className="size-4" />
+              )}
             </span>
             <div>
               <h4 className="text-xs font-black">
-                תצוגה מקדימה חיה — איך &quot;נועה AI&quot; תציג מוצר זה
+                {previewMode === "noa_chat"
+                  ? 'תצוגה מקדימה חיה — איך "נועה AI" תציג מוצר זה'
+                  : "מנוע ידע מכירתי לנציג דלפק (ללא מחירים)"}
               </h4>
-              <p className="text-[11px] text-slate-400">מענה קבלנים בזמן אמת (ללא מחירים)</p>
+              <p className="text-[11px] text-slate-400">
+                מענה מקצועי, בטיחות ומוצרים נלווים מתוך מילון_לוגיסט
+              </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 text-[11px]">
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPreviewMode("noa_chat")}
+                className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
+                  previewMode === "noa_chat" ? "bg-[#f59e0b] text-[#0f172a]" : "text-slate-300"
+                }`}
+              >
+                תצוגת נועה AI
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewMode("sales_rep")}
+                className={`px-2.5 py-1 rounded-md font-bold cursor-pointer ${
+                  previewMode === "sales_rep" ? "bg-[#047857] text-white" : "text-slate-300"
+                }`}
+              >
+                כרטיס מכירתי לנציג
+              </button>
+            </div>
+
             <span
-              className={`px-2 py-0.5 rounded-lg inline-flex items-center gap-1 font-bold ${
+              className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold ${
                 metrics.flags.hasImage
                   ? "bg-emerald-500/20 text-emerald-300"
                   : "bg-slate-800 text-slate-400"
               }`}
             >
               <ImageIcon className="size-3" />
-              <span>{metrics.flags.hasImage ? "תמונה תקינה" : "חסרה תמונה"}</span>
+              <span>{metrics.flags.hasImage ? "תמונה" : "ללא תמונה"}</span>
             </span>
             <span
-              className={`px-2 py-0.5 rounded-lg inline-flex items-center gap-1 font-bold ${
+              className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold ${
                 metrics.flags.hasVideo
                   ? "bg-emerald-500/20 text-emerald-300"
                   : "bg-slate-800 text-slate-400"
               }`}
             >
               <Film className="size-3" />
-              <span>{metrics.flags.hasVideo ? "סרטון פעיל" : "אין סרטון"}</span>
+              <span>{metrics.flags.hasVideo ? "סרטון" : "ללא סרטון"}</span>
             </span>
           </div>
         </div>
 
-        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2.5 text-xs">
-          <p className="text-slate-200 leading-relaxed">
-            שלום! עבור <strong className="text-white">{noaPreview.productName}</strong> (מק״ט{" "}
-            <span className="font-mono text-[#f59e0b]">{noaPreview.sku}</span>):
-          </p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="rounded-xl bg-slate-800/70 p-2.5 space-y-0.5">
-              <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                <MapPin className="size-3 text-[#f59e0b]" /> סניף איסוף
-              </span>
-              <p className="font-bold text-slate-100">{noaPreview.branchLabel}</p>
-            </div>
-            <div className="rounded-xl bg-slate-800/70 p-2.5 space-y-0.5">
-              <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                <Weight className="size-3 text-emerald-400" /> משקל ליחידה
-              </span>
-              <p className="font-bold text-slate-100">{noaPreview.weightLabel}</p>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-2.5 text-[11px] text-amber-200 flex items-start gap-2">
-            <Truck className="size-4 text-[#f59e0b] shrink-0 mt-0.5" />
-            <span>{noaPreview.fiveTonRule}</span>
-          </div>
-
-          <div className="space-y-1.5 text-[11px] text-slate-300">
-            <p className="flex items-start gap-1.5">
-              <Wrench className="size-3.5 text-emerald-400 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-white">יישום והכנת תשתית:</strong>{" "}
-                {noaPreview.applicationSummary}
-              </span>
+        {previewMode === "noa_chat" ? (
+          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2.5 text-xs">
+            <p className="text-slate-200 leading-relaxed">
+              שלום! עבור <strong className="text-white">{noaPreview.productName}</strong> (מק״ט{" "}
+              <span className="font-mono text-[#f59e0b]">{noaPreview.sku}</span>):
             </p>
-            <p className="flex items-start gap-1.5">
-              <ShieldCheck className="size-3.5 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                <strong className="text-white">בטיחות ותקן:</strong> {noaPreview.safetySummary}
-              </span>
-            </p>
-          </div>
 
-          <div className="pt-1 border-t border-slate-800 space-y-1.5">
-            <span className="text-[11px] font-bold text-slate-400 block">
-              מוצרים משלימים מאומתים מתוך מילון_לוגיסט:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {metrics.verifiedComplementary.length > 0 ? (
-                metrics.verifiedComplementary.map((comp) => (
-                  <button
-                    key={comp.sku}
-                    type="button"
-                    onClick={() => onSelectSku(comp.sku)}
-                    className="px-2 py-1 rounded-lg bg-[#047857]/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold hover:bg-[#047857]/50 cursor-pointer"
-                  >
-                    {comp.tag}
-                  </button>
-                ))
-              ) : (
-                <span className="text-[11px] text-amber-300">
-                  טרם הוגדרו מק״טים משלימים מאומתים
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="rounded-lg bg-slate-800/70 p-2.5 space-y-0.5">
+                <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <MapPin className="size-3 text-[#f59e0b]" /> סניף איסוף
                 </span>
-              )}
-              {metrics.unverifiedSkus.map((badSku) => (
-                <span
-                  key={badSku}
-                  className="px-2 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
-                >
-                  <AlertTriangle className="size-3" /> מק״ט {badSku} לא קיים בגליון
+                <p className="font-bold text-slate-100">{noaPreview.branchLabel}</p>
+              </div>
+              <div className="rounded-lg bg-slate-800/70 p-2.5 space-y-0.5">
+                <span className="text-[11px] text-slate-400 flex items-center gap-1">
+                  <Weight className="size-3 text-emerald-400" /> משקל ליחידה
                 </span>
-              ))}
+                <p className="font-bold text-slate-100">{noaPreview.weightLabel}</p>
+              </div>
             </div>
-            {noaPreview.arabicTerms.length > 0 && (
-              <p className="text-[11px] text-slate-400">
-                מילות חיפוש בערבית: {noaPreview.arabicTerms.join(" · ")}
+
+            <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 p-2.5 text-[11px] text-amber-200 flex items-start gap-2">
+              <Truck className="size-4 text-[#f59e0b] shrink-0 mt-0.5" />
+              <span>{noaPreview.fiveTonRule}</span>
+            </div>
+
+            <div className="space-y-1.5 text-[11px] text-slate-300">
+              <p className="flex items-start gap-1.5">
+                <Wrench className="size-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-white">יישום והכנת תשתית:</strong>{" "}
+                  {noaPreview.applicationSummary}
+                </span>
               </p>
-            )}
+              <p className="flex items-start gap-1.5">
+                <ShieldCheck className="size-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-white">בטיחות ותקן:</strong> {noaPreview.safetySummary}
+                </span>
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <span className="text-[11px] font-bold text-slate-400 block">
+                קשרי מוצר מאומתים באינדקס (לחיצה פותחת תוך שמירת מוצר הבסיס):
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {metrics.requiredRelationships.map((rel) => (
+                  <button
+                    key={`req-${rel.related_sku}`}
+                    type="button"
+                    onClick={() => onInspectRelatedSku(rel.related_sku, product.sku)}
+                    className="px-2 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[11px] font-bold hover:bg-rose-500/35 cursor-pointer"
+                    title={rel.application_condition}
+                  >
+                    חובה: [{rel.related_name} | {rel.related_sku}]
+                  </button>
+                ))}
+                {metrics.complementaryRelationships.map((rel) => (
+                  <button
+                    key={`comp-${rel.related_sku}`}
+                    type="button"
+                    onClick={() => onInspectRelatedSku(rel.related_sku, product.sku)}
+                    className="px-2 py-1 rounded-lg bg-[#047857]/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold hover:bg-[#047857]/50 cursor-pointer"
+                    title={rel.relationship_reason}
+                  >
+                    משלים: [{rel.related_name} | {rel.related_sku}]
+                  </button>
+                ))}
+                {metrics.requiredRelationships.length === 0 &&
+                  metrics.complementaryRelationships.length === 0 && (
+                    <span className="text-[11px] text-amber-300">
+                      טרם הוגדרו מק״טים קשורים מתוך מילון_לוגיסט
+                    </span>
+                  )}
+              </div>
+
+              {noaPreview.arabicTerms.length > 0 && (
+                <p className="text-[11px] text-slate-400">
+                  מילות חיפוש בערבית: {noaPreview.arabicTerms.join(" · ")}
+                </p>
+              )}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3.5 space-y-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="rounded-lg bg-slate-800/70 p-2.5 space-y-1">
+                <span className="text-[10px] font-bold text-[#f59e0b] block">מה המוצר עושה</span>
+                <p className="text-slate-100 leading-relaxed">
+                  {noaPreview.salesEngine.whatItDoes}
+                </p>
+              </div>
+              <div className="rounded-lg bg-slate-800/70 p-2.5 space-y-1">
+                <span className="text-[10px] font-bold text-emerald-400 block">למי הוא מתאים</span>
+                <p className="text-slate-100 leading-relaxed">
+                  {noaPreview.salesEngine.targetCustomer}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-slate-800/70 p-2.5 space-y-1">
+              <span className="text-[10px] font-bold text-slate-300 block">
+                שאלות לנציג לפני המלצה:
+              </span>
+              <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-200">
+                {noaPreview.salesEngine.questionsToAsk.map((q) => (
+                  <li key={q}>{q}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px]">
+              <div className="rounded-lg bg-rose-950/50 border border-rose-500/30 p-2.5 space-y-1">
+                <span className="font-bold text-rose-300 flex items-center gap-1">
+                  <Ban className="size-3.5" /> מתי אסור להשתמש
+                </span>
+                {noaPreview.salesEngine.contraindications.map((c) => (
+                  <p key={c} className="text-rose-100">
+                    • {c}
+                  </p>
+                ))}
+              </div>
+              <div className="rounded-lg bg-amber-950/40 border border-amber-500/30 p-2.5 space-y-1">
+                <span className="font-bold text-amber-300 flex items-center gap-1">
+                  <AlertTriangle className="size-3.5" /> טעויות נפוצות בשטח
+                </span>
+                {noaPreview.salesEngine.commonMistakes.map((m) => (
+                  <p key={m} className="text-amber-100">
+                    • {m}
+                  </p>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/30 p-2.5 space-y-1 text-[11px]">
+              <span className="font-bold text-emerald-300 flex items-center gap-1">
+                <BookOpen className="size-3.5" /> ניסוח פתרון שלם ללקוח (ללא מחירים)
+              </span>
+              <p className="text-emerald-50 leading-relaxed">
+                {noaPreview.salesEngine.solutionPitch}
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Inline Quick Editor & Direct Save to מילון_לוגסטי */}
-      <div className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
+      {/* Inline Quick Editor & Controlled Save / Approve Workflow */}
+      <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h4 className="text-xs font-black text-[#0f172a]">
-            עריכה ישירה ושמירה בזמן אמת ל-מילון_לוגיסט
+            עריכת נתונים, מקורות אימות ואישור לשמירה ב-מילון_לוגיסט
           </h4>
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving || !enrichedText.trim()}
-            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
-            <span>שמור ישירות ל-מילון_לוגיסט (בזמן אמת)</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => void handleSave("PENDING_APPROVAL")}
+              disabled={savingMode !== null || !enrichedText.trim()}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-[#0f172a] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {savingMode === "draft" ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Save className="size-3.5" />
+              )}
+              <span>שמור טיוטה לענן</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave("APPROVED")}
+              disabled={savingMode !== null || !enrichedText.trim()}
+              className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {savingMode === "approve" ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="size-3.5" />
+              )}
+              <span>אשר ושמור למילון_לוגיסט</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label
+              htmlFor="direct-manufacturer"
+              className="text-[11px] font-bold text-slate-600 block mb-1"
+            >
+              יצרן מאומת
+            </label>
+            <input
+              id="direct-manufacturer"
+              type="text"
+              value={manufacturer}
+              onChange={(e) => setManufacturer(e.target.value)}
+              placeholder="Sika / תרמוקיר / כרמית..."
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-bold"
+            />
+          </div>
           <div>
             <label
               htmlFor="direct-weight-kg"
@@ -279,7 +520,54 @@ export function NoaAiPreviewCard({
               min="0"
               value={weightKg}
               onChange={(e) => setWeightKg(Number(e.target.value) || 0)}
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs font-bold tabular-nums"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="direct-tds-url"
+              className="text-[11px] font-bold text-slate-600 block mb-1 flex items-center justify-between"
+            >
+              <span>technicalSheetUrl (מפרט יצרן)</span>
+              {technicalSheetUrl && (
+                <a
+                  href={technicalSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#047857] inline-flex items-center gap-0.5 hover:underline"
+                >
+                  פתח <ExternalLink className="size-2.5" />
+                </a>
+              )}
+            </label>
+            <input
+              id="direct-tds-url"
+              type="url"
+              dir="ltr"
+              value={technicalSheetUrl}
+              onChange={(e) => setTechnicalSheetUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label
+              htmlFor="direct-guide-url"
+              className="text-[11px] font-bold text-slate-600 block mb-1"
+            >
+              installationGuideUrl (הוראות יישום)
+            </label>
+            <input
+              id="direct-guide-url"
+              type="url"
+              dir="ltr"
+              value={installationGuideUrl}
+              onChange={(e) => setInstallationGuideUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
             />
           </div>
           <div>
@@ -296,7 +584,7 @@ export function NoaAiPreviewCard({
               value={imageUrl}
               onChange={(e) => setImageUrl(e.target.value)}
               placeholder="https://..."
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
             />
           </div>
           <div>
@@ -313,7 +601,7 @@ export function NoaAiPreviewCard({
               value={videoUrl}
               onChange={(e) => setVideoUrl(e.target.value)}
               placeholder="https://..."
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
             />
           </div>
         </div>
@@ -338,7 +626,7 @@ export function NoaAiPreviewCard({
         {metrics.isEnrichedSuccess && (
           <p className="text-[11px] font-bold text-[#047857] flex items-center gap-1">
             <CheckCircle2 className="size-3.5" />
-            <span>פריט זה עומד בכל קריטריוני ההעשרה המרכזיים במילון_לוגיסט</span>
+            <span>פריט זה מאומת ועומד בכל קריטריוני הידע במילון_לוגיסט</span>
           </p>
         )}
       </div>

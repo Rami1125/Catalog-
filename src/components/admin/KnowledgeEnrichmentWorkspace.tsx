@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import type { User } from "firebase/auth";
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -8,6 +9,7 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  Cloud,
   Copy,
   ExternalLink,
   FileSearch,
@@ -15,6 +17,7 @@ import {
   Globe,
   Layers,
   Loader2,
+  LogIn,
   Package,
   Play,
   RefreshCw,
@@ -29,17 +32,47 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ApprovalDiffAndHistoryPanel } from "@/components/admin/ApprovalDiffAndHistoryPanel";
+import { EnrichmentProductTable } from "@/components/admin/EnrichmentProductTable";
 import { ExternalPromptAndPastePanel } from "@/components/admin/ExternalPromptAndPastePanel";
 import { NoaAiPreviewCard } from "@/components/admin/NoaAiPreviewCard";
+import { SmartComplementModal } from "@/components/admin/SmartComplementModal";
+import {
+  loadLocalEnrichmentState,
+  saveProductEnrichmentToCloud,
+  subscribeEnrichmentWorkspace,
+} from "@/lib/enrichmentCloudSync";
 import {
   buildExternalSearchPrompt,
   computeCategoryMetrics,
   computeProductMetrics,
   SABAN_CATALOG_CACHE_KEY,
   type GapType,
+  type SmartEnrichmentFilter,
 } from "@/lib/enrichment-metrics";
-import type { Product } from "@/lib/sku";
-import type { ProductFiveStepEnrichment } from "@/types/enrichment";
+import {
+  getCurrentFirebaseIdToken,
+  googleSignInForDrive,
+  initGoogleWorkspaceAuth,
+} from "@/lib/firebaseClient";
+import {
+  buildCatalogIndex,
+  extractDomainFromUrl,
+  findSmartComplementsForProduct,
+  makeRelationshipId,
+  type SmartComplementSolution,
+} from "@/lib/product-relationships";
+import { normalizeSku, skusMatch, type Product } from "@/lib/sku";
+import type {
+  EnrichmentHistoryEntry,
+  EnrichmentScoreComponentKey,
+  EnrichmentSnapshot,
+  EnrichmentWorkflowStatus,
+  ProductCloudEnrichmentDoc,
+  ProductFiveStepEnrichment,
+  ProductRelationship,
+  RelationshipType,
+} from "@/types/enrichment";
 
 interface KnowledgeEnrichmentWorkspaceProps {
   initialProducts: Product[];
@@ -60,7 +93,9 @@ interface RowEnrichmentState {
 }
 
 type WorkspaceTab = "external" | "internal_ai";
-type QuickGapFilter = "all" | GapType | "ready_to_save";
+type QuickGapFilter = SmartEnrichmentFilter;
+
+const UI_STATE_KEY = "SABAN_ENRICH_UI_STATE_V1";
 
 function persistCatalogCache(products: Product[], source: string) {
   if (typeof window === "undefined") return;
@@ -89,16 +124,33 @@ export function KnowledgeEnrichmentWorkspace({
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [dataSource, setDataSource] = useState<string>(initialSource);
   const [isRefreshingCatalog, setIsRefreshingCatalog] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
+  const [lastChecksum, setLastChecksum] = useState<string>("");
+  const [autoPollEnabled, setAutoPollEnabled] = useState<boolean>(true);
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cloudDocsBySku, setCloudDocsBySku] = useState<Record<string, ProductCloudEnrichmentDoc>>(
+    {},
+  );
+  const [relationshipsByBaseSku, setRelationshipsByBaseSku] = useState<
+    Record<string, ProductRelationship[]>
+  >({});
+  const [historyEntries, setHistoryEntries] = useState<EnrichmentHistoryEntry[]>([]);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("external");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("הכל");
   const [gapFilter, setGapFilter] = useState<QuickGapFilter>("all");
   const [selectedSku, setSelectedSku] = useState<string>(initialProducts[0]?.sku || "");
+  const [baseContextStack, setBaseContextStack] = useState<string[]>([]);
   const [checkedSkus, setCheckedSkus] = useState<Record<string, boolean>>({});
   const [updatedBy, setUpdatedBy] = useState<string>("ראמי מסארווה");
+  const [uiHydrated, setUiHydrated] = useState(false);
 
   const [rowStates, setRowStates] = useState<Record<string, RowEnrichmentState>>({});
+  const [smartComplementModal, setSmartComplementModal] = useState<SmartComplementSolution | null>(
+    null,
+  );
   const [batchProgress, setBatchProgress] = useState<{
     running: boolean;
     completed: number;
@@ -107,8 +159,106 @@ export function KnowledgeEnrichmentWorkspace({
   }>({ running: false, completed: 0, total: 0, currentSku: "" });
   const batchAbortRef = useRef<boolean>(false);
   const commandSectionRef = useRef<HTMLDivElement | null>(null);
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
   const [savingAll, setSavingAll] = useState<boolean>(false);
   const [copiedCategoryName, setCopiedCategoryName] = useState<string | null>(null);
+
+  // Restore saved filters & working position cleanly
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(UI_STATE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          activeTab?: WorkspaceTab;
+          searchQuery?: string;
+          selectedCategory?: string;
+          gapFilter?: QuickGapFilter;
+          selectedSku?: string;
+          updatedBy?: string;
+        };
+        if (parsed.activeTab) setActiveTab(parsed.activeTab);
+        if (typeof parsed.searchQuery === "string") setSearchQuery(parsed.searchQuery);
+        if (parsed.selectedCategory) setSelectedCategory(parsed.selectedCategory);
+        if (parsed.gapFilter) setGapFilter(parsed.gapFilter);
+        if (parsed.selectedSku) setSelectedSku(parsed.selectedSku);
+        if (parsed.updatedBy) setUpdatedBy(parsed.updatedBy);
+      }
+    } catch {
+      // Ignore storage error
+    }
+    // Load local enrichment fallback immediately
+    const local = loadLocalEnrichmentState();
+    if (Object.keys(local.docsBySku).length > 0) {
+      setCloudDocsBySku(local.docsBySku);
+    }
+    const grouped: Record<string, ProductRelationship[]> = {};
+    for (const rel of Object.values(local.relationships)) {
+      const arr = grouped[rel.base_sku] || [];
+      arr.push(rel);
+      grouped[rel.base_sku] = arr;
+    }
+    if (Object.keys(grouped).length > 0) {
+      setRelationshipsByBaseSku(grouped);
+    }
+    if (local.history.length > 0) {
+      setHistoryEntries(local.history);
+    }
+    setUiHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!uiHydrated || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(
+        UI_STATE_KEY,
+        JSON.stringify({
+          activeTab,
+          searchQuery,
+          selectedCategory,
+          gapFilter,
+          selectedSku,
+          updatedBy,
+        }),
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [uiHydrated, activeTab, searchQuery, selectedCategory, gapFilter, selectedSku, updatedBy]);
+
+  // Firebase Auth & Firestore Real-Time Listeners
+  useEffect(() => {
+    let unsubCloud = () => {};
+    const unsubAuth = initGoogleWorkspaceAuth(
+      (user) => {
+        setFirebaseUser(user);
+        unsubCloud();
+        unsubCloud = subscribeEnrichmentWorkspace({
+          onDocs: (docs) => {
+            setCloudDocsBySku((prev) => ({ ...prev, ...docs }));
+          },
+          onRelationships: (rels) => {
+            setRelationshipsByBaseSku((prev) => ({ ...prev, ...rels }));
+          },
+          onHistory: (entries) => {
+            if (entries.length > 0) setHistoryEntries(entries);
+          },
+          onError: (errMsg) => {
+            console.warn("Enrichment Firestore listener warning:", errMsg);
+          },
+        });
+      },
+      () => {
+        setFirebaseUser(null);
+        unsubCloud();
+      },
+    );
+
+    return () => {
+      unsubCloud();
+      unsubAuth();
+    };
+  }, []);
 
   useEffect(() => {
     if (products.length > 0) {
@@ -120,7 +270,6 @@ export function KnowledgeEnrichmentWorkspace({
     if (initialProducts.length > 0 && initialSource !== "fallback") return;
     let cancelled = false;
 
-    // 1. Instant 0ms local cache hydration if available
     if (typeof window !== "undefined") {
       try {
         const raw = window.localStorage.getItem(SABAN_CATALOG_CACHE_KEY);
@@ -137,7 +286,6 @@ export function KnowledgeEnrichmentWorkspace({
       }
     }
 
-    // 2. Fetch live מילון_לוגסטי in background
     setIsRefreshingCatalog(true);
     void (async () => {
       try {
@@ -146,12 +294,13 @@ export function KnowledgeEnrichmentWorkspace({
         if (!cancelled && res?.products?.length) {
           setProducts(res.products);
           setDataSource(res.source);
+          setLastSyncedAt(new Date().toLocaleTimeString("he-IL"));
           persistCatalogCache(res.products, res.source);
           setSelectedSku((prev) => prev || res.products[0]?.sku || "");
         }
       } catch {
         if (!cancelled) {
-          toast.error("לא ניתן היה לטעון את הקטלוג מגליון מילון_לוגסטי");
+          toast.error("לא ניתן היה לטעון את הקטלוג מגליון מילון_לוגיסט");
         }
       } finally {
         if (!cancelled) {
@@ -173,29 +322,74 @@ export function KnowledgeEnrichmentWorkspace({
       if (res?.products?.length) {
         setProducts(res.products);
         setDataSource(res.source);
+        setLastSyncedAt(new Date().toLocaleTimeString("he-IL"));
         persistCatalogCache(res.products, res.source);
         setSelectedSku((prev) => prev || res.products[0]?.sku || "");
         toast.success(
-          `הקטלוג רוענן ממילון_לוגסטי (${res.products.length.toLocaleString()} מוצרים)`,
+          `הקטלוג רוענן ממילון_לוגיסט (${res.products.length.toLocaleString()} מוצרים)`,
         );
       }
     } catch {
-      toast.error("לא ניתן היה לרענן את הקטלוג מגליון מילון_לוגסטי");
+      toast.error("לא ניתן היה לרענן את הקטלוג מגליון מילון_לוגיסט");
     } finally {
       setIsRefreshingCatalog(false);
     }
   }, []);
 
-  // Pre-compute live metrics per SKU across the entire catalog
+  // Controlled change-detection polling (checks checksum every 45s; refreshes only when sheet changes)
+  useEffect(() => {
+    if (!autoPollEnabled) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch("/api/sheets-sync", { method: "GET" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          catalogChecksum?: string;
+          timestamp?: string;
+        };
+        if (data.catalogChecksum && lastChecksum && data.catalogChecksum !== lastChecksum) {
+          setLastChecksum(data.catalogChecksum);
+          await handleRefreshCatalog();
+        } else if (data.catalogChecksum && !lastChecksum) {
+          setLastChecksum(data.catalogChecksum);
+          setLastSyncedAt(new Date().toLocaleTimeString("he-IL"));
+        }
+      } catch {
+        // Ignore transient network polling error
+      }
+    }, 45_000);
+
+    return () => window.clearInterval(timer);
+  }, [autoPollEnabled, lastChecksum, handleRefreshCatalog]);
+
+  const catalogIndex = useMemo(() => buildCatalogIndex(products), [products]);
+
   const productMetricsMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof computeProductMetrics>>();
     for (const p of products) {
-      map.set(p.sku, computeProductMetrics(p, products));
+      const norm = normalizeSku(p.sku);
+      const cloudDoc = cloudDocsBySku[norm];
+      const storedRelationships = relationshipsByBaseSku[norm];
+      map.set(
+        p.sku,
+        computeProductMetrics(p, products, {
+          catalogIndex,
+          ...(cloudDoc ? { cloudDoc } : {}),
+          ...(storedRelationships ? { storedRelationships } : {}),
+        }),
+      );
     }
     return map;
-  }, [products]);
+  }, [products, catalogIndex, cloudDocsBySku, relationshipsByBaseSku]);
 
-  const categorySummary = useMemo(() => computeCategoryMetrics(products, products), [products]);
+  const categorySummary = useMemo(
+    () =>
+      computeCategoryMetrics(products, products, {
+        cloudDocsBySku,
+        relationshipsByBaseSku,
+      }),
+    [products, cloudDocsBySku, relationshipsByBaseSku],
+  );
 
   const activeCategoryStats = useMemo(() => {
     if (selectedCategory === "הכל") return categorySummary.overall;
@@ -206,8 +400,10 @@ export function KnowledgeEnrichmentWorkspace({
   }, [categorySummary, selectedCategory]);
 
   const readyCount = useMemo(
-    () => Object.values(rowStates).filter((r) => r.status === "ready").length,
-    [rowStates],
+    () =>
+      Object.values(rowStates).filter((r) => r.status === "ready").length +
+      Object.values(cloudDocsBySku).filter((d) => d.workflowStatus === "PENDING_APPROVAL").length,
+    [rowStates, cloudDocsBySku],
   );
 
   const filteredProducts = useMemo(() => {
@@ -217,17 +413,43 @@ export function KnowledgeEnrichmentWorkspace({
         return false;
       }
       const m = productMetricsMap.get(p.sku);
-      if (gapFilter === "ready_to_save") {
-        if (rowStates[p.sku]?.status !== "ready") return false;
+      if (gapFilter === "ready_to_save" || gapFilter === "ready_for_approval") {
+        const isPending =
+          rowStates[p.sku]?.status === "ready" ||
+          cloudDocsBySku[normalizeSku(p.sku)]?.workflowStatus === "PENDING_APPROVAL";
+        if (!isPending) return false;
+      } else if (gapFilter === "no_knowledge") {
+        if (!m?.flags.hasNoKnowledge) return false;
+      } else if (gapFilter === "no_manufacturer_source") {
+        if (m?.flags.hasManufacturerSource) return false;
+      } else if (gapFilter === "no_spec") {
+        if (m?.flags.hasSpec) return false;
+      } else if (gapFilter === "no_image") {
+        if (m?.flags.hasImage) return false;
+      } else if (gapFilter === "no_video") {
+        if (m?.flags.hasVideo) return false;
+      } else if (gapFilter === "missing_complements") {
+        if (m?.flags.hasRelationships) return false;
+      } else if (gapFilter === "unverified_required") {
+        if (!m?.flags.hasUnverifiedRequired) return false;
       } else if (gapFilter !== "all" && m) {
         if (!m.missingGaps.includes(gapFilter)) return false;
       }
       if (!q) return true;
+      const cloudText = cloudDocsBySku[normalizeSku(p.sku)]?.enrichedText || "";
       const hay =
-        `${p.sku} ${p.name} ${p.category} ${p.slangKeywords || ""} ${p.techSpec || ""}`.toLowerCase();
+        `${p.sku} ${p.name} ${p.category} ${p.brand || ""} ${p.slangKeywords || ""} ${p.techSpec || ""} ${cloudText}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [products, productMetricsMap, searchQuery, selectedCategory, gapFilter, rowStates]);
+  }, [
+    products,
+    productMetricsMap,
+    searchQuery,
+    selectedCategory,
+    gapFilter,
+    rowStates,
+    cloudDocsBySku,
+  ]);
 
   const incompleteFilteredProducts = useMemo(() => {
     return filteredProducts.filter((p) => {
@@ -242,11 +464,51 @@ export function KnowledgeEnrichmentWorkspace({
   );
 
   const activeProduct = useMemo(
-    () => products.find((p) => p.sku === selectedSku) || filteredProducts[0] || products[0],
+    () => products.find((p) => skusMatch(p.sku, selectedSku)) || filteredProducts[0] || products[0],
     [products, filteredProducts, selectedSku],
   );
 
+  const activeCloudDoc = activeProduct
+    ? cloudDocsBySku[normalizeSku(activeProduct.sku)]
+    : undefined;
+  const activeRelationships = activeProduct
+    ? relationshipsByBaseSku[normalizeSku(activeProduct.sku)]
+    : undefined;
   const activeRowState = activeProduct ? rowStates[activeProduct.sku] : undefined;
+
+  const currentBaseContextSku =
+    baseContextStack.length > 0 ? baseContextStack[baseContextStack.length - 1] : null;
+  const currentBaseContextProduct = currentBaseContextSku
+    ? products.find((p) => skusMatch(p.sku, currentBaseContextSku))
+    : null;
+
+  const inspectRelatedSku = useCallback(
+    (relatedSku: string, baseSku: string) => {
+      const target = products.find((p) => skusMatch(p.sku, relatedSku));
+      if (!target) {
+        toast.error(`מק״ט ${relatedSku} אינו קיים באינדקס מילון_לוגיסט.`);
+        return;
+      }
+      setBaseContextStack((prev) =>
+        prev[prev.length - 1] === baseSku ? prev : [...prev, baseSku],
+      );
+      setSelectedSku(target.sku);
+      window.requestAnimationFrame(() => {
+        inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    },
+    [products],
+  );
+
+  const returnToBaseProduct = useCallback(() => {
+    setBaseContextStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = [...prev];
+      const baseSku = next.pop()!;
+      setSelectedSku(baseSku);
+      return next;
+    });
+  }, []);
 
   const selectBatchOfIncomplete = (limit: 20 | 30) => {
     const chosen = incompleteFilteredProducts.slice(0, limit);
@@ -272,7 +534,20 @@ export function KnowledgeEnrichmentWorkspace({
   const copyCommandForSelection = useCallback(
     async (categoryName: string, targetGap: QuickGapFilter, silentFallback = false) => {
       const normalizedGap: GapType | "all" =
-        targetGap !== "all" && targetGap !== "ready_to_save" ? targetGap : "all";
+        targetGap === "weight" ||
+        targetGap === "application" ||
+        targetGap === "slang" ||
+        targetGap === "image" ||
+        targetGap === "video" ||
+        targetGap === "spec"
+          ? targetGap
+          : targetGap === "no_spec"
+            ? "spec"
+            : targetGap === "no_image"
+              ? "image"
+              : targetGap === "no_video"
+                ? "video"
+                : "all";
 
       const matchingProducts = products.filter((p) => {
         if (categoryName !== "הכל" && (p.category || "כללי").trim() !== categoryName) {
@@ -308,7 +583,7 @@ export function KnowledgeEnrichmentWorkspace({
         catalog: products,
         targetFields: prioritizedFields,
         customInstructions:
-          'אמת מול דפי יצרן (סיקה, תרמוקיר, כרמית, טמבור, נירלט, קנאוף, נשר) ותקנים ישראליים (ת"י). אל תכלול מחירים. ציין כלל 5 טון (עד 5 טון משאית פלטה עלי, מעל 5 טון משאית מנוף חכמת) והתאם מוצרים משלימים אך ורק למק״טים הקיימים במילון_לוגסטי.',
+          'אמת מול דפי יצרן (Sika, תרמוקיר, כרמית, טמבור, נירלט, Knauf, נשר) ותקנים ישראליים (ת"י). אל תכלול מחירים. ציין כלל 5 טון והתאם מוצרי חובה/משלימים אך ורק למק״טים הקיימים במילון_לוגיסט.',
         categoryName,
         focusedGap: normalizedGap,
       });
@@ -344,16 +619,45 @@ export function KnowledgeEnrichmentWorkspace({
   const navigateToMissingGap = useCallback(
     (gap: QuickGapFilter, shouldScroll = true) => {
       setGapFilter(gap);
-      setActiveTab("external");
-      void copyCommandForSelection(selectedCategory, gap, true);
       if (shouldScroll) {
+        setActiveTab("external");
+        void copyCommandForSelection(selectedCategory, gap, true);
         scrollToCommandBlock();
       }
     },
     [copyCommandForSelection, scrollToCommandBlock, selectedCategory],
   );
 
-  // Unified real-time write-back to מילון_לוגסטי + instant metrics & SABAN_CATALOG_DATA_V1 update
+  const buildSnapshotForProduct = useCallback(
+    (prod: Product): EnrichmentSnapshot => {
+      const norm = normalizeSku(prod.sku);
+      const doc = cloudDocsBySku[norm];
+      const rels = relationshipsByBaseSku[norm] || [];
+      return {
+        weightKg: doc?.weightKg ?? prod.unitWeightKg ?? 0,
+        enrichedText:
+          doc?.enrichedText ||
+          [prod.slangKeywords, prod.techSpec ? `מידע טכני: ${prod.techSpec}` : ""]
+            .filter(Boolean)
+            .join(" | "),
+        imageUrl: doc?.mediaAndDocs.imageUrl || (prod.hasRealImage && prod.image ? prod.image : ""),
+        videoUrl: doc?.mediaAndDocs.videoUrl || prod.videoUrl || prod.mediaUrl || "",
+        technicalSheetUrl:
+          doc?.mediaAndDocs.technicalSheetUrl || prod.tdsUrl || prod.manufacturerUrl || "",
+        installationGuideUrl: doc?.mediaAndDocs.installationGuideUrl || "",
+        manufacturer: doc?.manufacturer || prod.brand || "",
+        sourceDomain: doc?.mediaAndDocs.sourceDomain || "",
+        verificationStatus: doc?.verificationStatus || "UNVERIFIED",
+        workflowStatus: doc?.workflowStatus || "DRAFT",
+        notApplicableFields: doc?.notApplicableFields || [],
+        complementarySkus: rels.map((r) => r.related_sku),
+        relationships: rels,
+        ...(doc?.salesEngine ? { salesEngine: doc.salesEngine } : {}),
+      };
+    },
+    [cloudDocsBySku, relationshipsByBaseSku],
+  );
+
   const saveDirectToSheet = useCallback(
     async (payload: {
       sku: string;
@@ -362,6 +666,10 @@ export function KnowledgeEnrichmentWorkspace({
       complementarySkus: string[];
       imageUrl: string;
       videoUrl: string;
+      manufacturer?: string;
+      technicalSheetUrl?: string;
+      installationGuideUrl?: string;
+      workflowStatus?: EnrichmentWorkflowStatus;
     }): Promise<boolean> => {
       const cleanText = payload.enrichedText.trim();
       if (!cleanText) {
@@ -369,10 +677,98 @@ export function KnowledgeEnrichmentWorkspace({
         return false;
       }
 
+      const prod = products.find((p) => skusMatch(p.sku, payload.sku));
+      const normSku = normalizeSku(payload.sku);
+      const existingDoc = cloudDocsBySku[normSku];
+      const previousSnapshot = prod
+        ? buildSnapshotForProduct(prod)
+        : {
+            weightKg: 0,
+            enrichedText: "",
+            imageUrl: "",
+            videoUrl: "",
+            technicalSheetUrl: "",
+            installationGuideUrl: "",
+            manufacturer: "",
+            sourceDomain: "",
+            verificationStatus: "UNVERIFIED" as const,
+            workflowStatus: "DRAFT" as const,
+            notApplicableFields: [],
+            complementarySkus: [],
+            relationships: [],
+          };
+
+      const targetWorkflow: EnrichmentWorkflowStatus = payload.workflowStatus || "APPROVED";
+      const sourceUrl =
+        payload.technicalSheetUrl?.trim() ||
+        existingDoc?.mediaAndDocs.technicalSheetUrl ||
+        prod?.manufacturerUrl ||
+        "";
+      const hasVerifiedUrl = Boolean(sourceUrl.startsWith("http"));
+      const nowIso = new Date().toISOString();
+
+      const nextDoc: ProductCloudEnrichmentDoc = {
+        sku: normSku,
+        officialName: prod?.name || `מק״ט ${normSku}`,
+        manufacturer: payload.manufacturer ?? existingDoc?.manufacturer ?? prod?.brand ?? "",
+        mediaAndDocs: {
+          imageUrl: payload.imageUrl.trim(),
+          videoUrl: payload.videoUrl.trim(),
+          technicalSheetUrl: sourceUrl,
+          installationGuideUrl:
+            payload.installationGuideUrl?.trim() ||
+            existingDoc?.mediaAndDocs.installationGuideUrl ||
+            "",
+          sourceDomain: extractDomainFromUrl(sourceUrl),
+          verifiedAt: hasVerifiedUrl ? nowIso : existingDoc?.mediaAndDocs.verifiedAt || "",
+        },
+        verificationStatus: hasVerifiedUrl
+          ? "VERIFIED"
+          : existingDoc?.verificationStatus || "UNVERIFIED",
+        workflowStatus: targetWorkflow,
+        notApplicableFields: existingDoc?.notApplicableFields || [],
+        weightKg: payload.weightKg,
+        enrichedText: cleanText,
+        groundingSources: existingDoc?.groundingSources || [],
+        ...(existingDoc?.salesEngine ? { salesEngine: existingDoc.salesEngine } : {}),
+        lastVerifiedAt: hasVerifiedUrl ? nowIso : existingDoc?.lastVerifiedAt || "",
+        updatedAt: nowIso,
+        updatedByUid: firebaseUser?.uid || "pin-admin",
+        updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+      };
+
+      const existingRels = relationshipsByBaseSku[normSku] || [];
+
+      // If saving DRAFT / PENDING_APPROVAL only, persist in Cloud + History without modifying Sheet!
+      if (targetWorkflow !== "APPROVED") {
+        const res = await saveProductEnrichmentToCloud({
+          docData: nextDoc,
+          ...(existingDoc ? { existingDoc } : {}),
+          relationships: existingRels,
+          previousSnapshot,
+          action: "save",
+          actorName: updatedBy.trim() || "ראמי מסארווה",
+          note: "נשמרה טיוטה לבדיקת מנהל בענן",
+        });
+        setCloudDocsBySku((prev) => ({ ...prev, [normSku]: nextDoc }));
+        setHistoryEntries((prev) => [res.historyEntry, ...prev]);
+        toast.success(
+          res.syncedToFirestore
+            ? `טיוטה למק״ט ${payload.sku} נשמרה בענן (ממתינה לאישור לפני כתיבה לגיליון)`
+            : `טיוטה למק״ט ${payload.sku} נשמרה מקומית (התחבר ל-Google לסנכרון ענן)`,
+        );
+        return true;
+      }
+
+      // APPROVED -> Write back to Google Sheet מילון_לוגיסט + Firestore + Audit History
       try {
+        const idToken = await getCurrentFirebaseIdToken();
         const res = await fetch("/api/sheets-sync", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           credentials: "include",
           body: JSON.stringify({
             action: "enrich_product_5steps",
@@ -382,6 +778,8 @@ export function KnowledgeEnrichmentWorkspace({
             complementarySkus: payload.complementarySkus,
             ...(payload.imageUrl.trim() ? { imageUrl: payload.imageUrl.trim() } : {}),
             ...(payload.videoUrl.trim() ? { videoUrl: payload.videoUrl.trim() } : {}),
+            ...(sourceUrl ? { technicalSheetUrl: sourceUrl, manufacturerUrl: sourceUrl } : {}),
+            verificationStatus: nextDoc.verificationStatus,
             updatedBy: updatedBy.trim() || "ראמי מסארווה",
           }),
         });
@@ -396,19 +794,25 @@ export function KnowledgeEnrichmentWorkspace({
           return false;
         }
 
+        const cloudRes = await saveProductEnrichmentToCloud({
+          docData: nextDoc,
+          ...(existingDoc ? { existingDoc } : {}),
+          relationships: existingRels,
+          previousSnapshot,
+          action: "approve",
+          actorName: updatedBy.trim() || "ראמי מסארווה",
+          note: "אושר ונשמר בזמן אמת למילון_לוגיסט",
+        });
+        setCloudDocsBySku((prev) => ({ ...prev, [normSku]: nextDoc }));
+        setHistoryEntries((prev) => [cloudRes.historyEntry, ...prev]);
+
         const nowLabel = new Date().toLocaleTimeString("he-IL");
         setRowStates((prev) => {
           const existing = prev[payload.sku];
-          if (!existing) {
-            return {
-              ...prev,
-              [payload.sku]: { status: "saved", savedAt: nowLabel },
-            };
-          }
           return {
             ...prev,
             [payload.sku]: {
-              ...existing,
+              ...(existing || {}),
               status: "saved",
               savedAt: nowLabel,
             },
@@ -421,9 +825,11 @@ export function KnowledgeEnrichmentWorkspace({
 
         setProducts((prev) =>
           prev.map((p) =>
-            p.sku === payload.sku
+            skusMatch(p.sku, payload.sku)
               ? {
                   ...p,
+                  ...(nextDoc.manufacturer ? { brand: nextDoc.manufacturer } : {}),
+                  ...(sourceUrl ? { manufacturerUrl: sourceUrl, tdsUrl: sourceUrl } : {}),
                   ...(payload.weightKg > 0
                     ? { unitWeightKg: payload.weightKg, unitWeight: `${payload.weightKg} ק״ג` }
                     : {}),
@@ -440,14 +846,21 @@ export function KnowledgeEnrichmentWorkspace({
           ),
         );
 
-        toast.success(`מק״ט ${payload.sku} נשמר בזמן אמת ל-מילון_לוגסטי`);
+        toast.success(`מק״ט ${payload.sku} אושר ונשמר בזמן אמת ל-מילון_לוגיסט`);
         return true;
       } catch {
         toast.error(`שגיאת רשת בשמירת מק״ט ${payload.sku}`);
         return false;
       }
     },
-    [updatedBy],
+    [
+      products,
+      cloudDocsBySku,
+      relationshipsByBaseSku,
+      buildSnapshotForProduct,
+      updatedBy,
+      firebaseUser,
+    ],
   );
 
   const enrichSingleSku = useCallback(
@@ -462,9 +875,13 @@ export function KnowledgeEnrichmentWorkspace({
       });
 
       try {
+        const idToken = await getCurrentFirebaseIdToken();
         const res = await fetch("/api/enrich-product", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           credentials: "include",
           body: JSON.stringify({ sku }),
         });
@@ -487,7 +904,9 @@ export function KnowledgeEnrichmentWorkspace({
         }
 
         const enrichment = data.enrichment;
-        const currentProd = products.find((p) => p.sku === sku);
+        const currentProd = products.find((p) => skusMatch(p.sku, sku));
+        const normSku = normalizeSku(sku);
+
         setRowStates((prev) => ({
           ...prev,
           [sku]: {
@@ -495,10 +914,98 @@ export function KnowledgeEnrichmentWorkspace({
             result: enrichment,
             editedWeightKg: enrichment.weightKg,
             editedText: enrichment.enrichedText,
-            editedImageUrl: currentProd?.hasRealImage && currentProd.image ? currentProd.image : "",
-            editedVideoUrl: currentProd?.videoUrl || currentProd?.mediaUrl || "",
+            editedImageUrl:
+              enrichment.mediaAndDocs?.imageUrl ||
+              (currentProd?.hasRealImage && currentProd.image ? currentProd.image : ""),
+            editedVideoUrl:
+              enrichment.mediaAndDocs?.videoUrl ||
+              currentProd?.videoUrl ||
+              currentProd?.mediaUrl ||
+              "",
           },
         }));
+
+        // Build proposed relationships strictly validated against catalog
+        const nowIso = new Date().toISOString();
+        const nextRels: ProductRelationship[] = [
+          ...(enrichment.step5Complementary.requiredFromCatalog || []).map((r) => ({
+            id: makeRelationshipId(normSku, r.sku),
+            base_sku: normSku,
+            related_sku: r.sku,
+            related_name: r.officialName,
+            relationship_type: "REQUIRED" as const,
+            relationship_reason: r.reason,
+            application_condition: r.applicationCondition || "נדרש לפי הוראת יצרן",
+            manufacturer_source: enrichment.step1Identity.manufacturer,
+            technical_document_source:
+              enrichment.step2Technical.technicalSheetUrl ||
+              enrichment.step2Technical.manufacturerUrl,
+            confidence_score: r.confidenceScore ?? 88,
+            verification_status: enrichment.verificationStatus || "UNVERIFIED",
+            last_verified_at: nowIso,
+          })),
+          ...enrichment.step5Complementary.matchedFromCatalog.map((m) => ({
+            id: makeRelationshipId(normSku, m.sku),
+            base_sku: normSku,
+            related_sku: m.sku,
+            related_name: m.officialName,
+            relationship_type: "COMPLEMENTARY" as const,
+            relationship_reason: m.reason,
+            application_condition: m.applicationCondition || "משלים מערכת",
+            manufacturer_source: enrichment.step1Identity.manufacturer,
+            technical_document_source:
+              enrichment.step2Technical.technicalSheetUrl ||
+              enrichment.step2Technical.manufacturerUrl,
+            confidence_score: m.confidenceScore ?? 85,
+            verification_status: enrichment.verificationStatus || "UNVERIFIED",
+            last_verified_at: nowIso,
+          })),
+        ];
+
+        // Save PENDING_APPROVAL proposal to Cloud + History without modifying Sheet!
+        if (currentProd) {
+          const existingDoc = cloudDocsBySku[normSku];
+          const proposedDoc: ProductCloudEnrichmentDoc = {
+            sku: normSku,
+            officialName: currentProd.name,
+            manufacturer: enrichment.step1Identity.manufacturer,
+            mediaAndDocs: enrichment.mediaAndDocs || {
+              imageUrl: currentProd.image || "",
+              videoUrl: currentProd.videoUrl || "",
+              technicalSheetUrl: enrichment.step2Technical.manufacturerUrl || "",
+              installationGuideUrl: enrichment.step2Technical.installationGuideUrl || "",
+              sourceDomain: enrichment.step2Technical.sourceDomain || "",
+              verifiedAt: enrichment.verificationStatus === "VERIFIED" ? nowIso : "",
+            },
+            verificationStatus: enrichment.verificationStatus || "UNVERIFIED",
+            workflowStatus: "PENDING_APPROVAL",
+            notApplicableFields: existingDoc?.notApplicableFields || [],
+            weightKg: enrichment.weightKg,
+            enrichedText: enrichment.enrichedText,
+            groundingSources: enrichment.groundingSources,
+            ...(enrichment.salesEngine ? { salesEngine: enrichment.salesEngine } : {}),
+            lastVerifiedAt: enrichment.verificationStatus === "VERIFIED" ? nowIso : "",
+            updatedAt: nowIso,
+            updatedByUid: firebaseUser?.uid || "pin-admin",
+            updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+          };
+          const prevSnap = buildSnapshotForProduct(currentProd);
+          const cloudRes = await saveProductEnrichmentToCloud({
+            docData: proposedDoc,
+            ...(existingDoc ? { existingDoc } : {}),
+            relationships: nextRels,
+            previousSnapshot: prevSnap,
+            action: "save",
+            actorName: updatedBy.trim() || "מנוע נועה AI",
+            note: "הצעת AI ב-5 שלבים ממתינה לאישור מנהל",
+          });
+          setCloudDocsBySku((prev) => ({ ...prev, [normSku]: proposedDoc }));
+          if (nextRels.length > 0) {
+            setRelationshipsByBaseSku((prev) => ({ ...prev, [normSku]: nextRels }));
+          }
+          setHistoryEntries((prev) => [cloudRes.historyEntry, ...prev]);
+        }
+
         return { ok: true };
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : "תקלת תקשורת בהעשרת הנתונים";
@@ -509,7 +1016,189 @@ export function KnowledgeEnrichmentWorkspace({
         return { ok: false };
       }
     },
-    [products],
+    [products, cloudDocsBySku, firebaseUser, buildSnapshotForProduct, updatedBy],
+  );
+
+  const handleToggleNotApplicable = useCallback(
+    async (sku: string, key: EnrichmentScoreComponentKey) => {
+      const prod = products.find((p) => skusMatch(p.sku, sku));
+      if (!prod) return;
+      const normSku = normalizeSku(sku);
+      const existingDoc = cloudDocsBySku[normSku];
+      const currentNa = existingDoc?.notApplicableFields || [];
+      const nextNa = currentNa.includes(key)
+        ? currentNa.filter((k) => k !== key)
+        : [...currentNa, key];
+
+      const prevSnap = buildSnapshotForProduct(prod);
+      const nowIso = new Date().toISOString();
+      const nextDoc: ProductCloudEnrichmentDoc = existingDoc
+        ? { ...existingDoc, notApplicableFields: nextNa, updatedAt: nowIso }
+        : {
+            sku: normSku,
+            officialName: prod.name,
+            manufacturer: prod.brand || "",
+            mediaAndDocs: {
+              imageUrl: prod.hasRealImage && prod.image ? prod.image : "",
+              videoUrl: prod.videoUrl || prod.mediaUrl || "",
+              technicalSheetUrl: prod.tdsUrl || prod.manufacturerUrl || "",
+              installationGuideUrl: "",
+              sourceDomain: "",
+              verifiedAt: "",
+            },
+            verificationStatus: "UNVERIFIED",
+            workflowStatus: "DRAFT",
+            notApplicableFields: nextNa,
+            weightKg: prod.unitWeightKg ?? 0,
+            enrichedText: [prod.slangKeywords, prod.techSpec].filter(Boolean).join(" | "),
+            groundingSources: [],
+            lastVerifiedAt: "",
+            updatedAt: nowIso,
+            updatedByUid: firebaseUser?.uid || "pin-admin",
+            updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+          };
+
+      const res = await saveProductEnrichmentToCloud({
+        docData: nextDoc,
+        ...(existingDoc ? { existingDoc } : {}),
+        relationships: relationshipsByBaseSku[normSku] || [],
+        previousSnapshot: prevSnap,
+        action: "save",
+        actorName: updatedBy.trim() || "ראמי מסארווה",
+        note: `עדכון שדות NOT_APPLICABLE (${key})`,
+      });
+      setCloudDocsBySku((prev) => ({ ...prev, [normSku]: nextDoc }));
+      setHistoryEntries((prev) => [res.historyEntry, ...prev]);
+      toast.success("מדד ההתאמה עודכן בזמן אמת");
+    },
+    [
+      products,
+      cloudDocsBySku,
+      relationshipsByBaseSku,
+      buildSnapshotForProduct,
+      firebaseUser,
+      updatedBy,
+    ],
+  );
+
+  const handleAdoptRelationship = useCallback(
+    async (rel: ProductRelationship, asType: RelationshipType) => {
+      const normBase = normalizeSku(rel.base_sku);
+      const prod = products.find((p) => skusMatch(p.sku, normBase));
+      if (!prod) return;
+      const existingRels = relationshipsByBaseSku[normBase] || [];
+      const updatedRel: ProductRelationship = {
+        ...rel,
+        relationship_type: asType,
+        verification_status: "VERIFIED",
+        last_verified_at: new Date().toISOString(),
+      };
+      const mergedRels = [
+        ...existingRels.filter((r) => !skusMatch(r.related_sku, rel.related_sku)),
+        updatedRel,
+      ];
+
+      const existingDoc = cloudDocsBySku[normBase];
+      const prevSnap = buildSnapshotForProduct(prod);
+      const nowIso = new Date().toISOString();
+      const nextDoc: ProductCloudEnrichmentDoc = existingDoc || {
+        sku: normBase,
+        officialName: prod.name,
+        manufacturer: prod.brand || "",
+        mediaAndDocs: {
+          imageUrl: prod.hasRealImage && prod.image ? prod.image : "",
+          videoUrl: prod.videoUrl || prod.mediaUrl || "",
+          technicalSheetUrl: prod.tdsUrl || prod.manufacturerUrl || "",
+          installationGuideUrl: "",
+          sourceDomain: "",
+          verifiedAt: nowIso,
+        },
+        verificationStatus: "VERIFIED",
+        workflowStatus: "PENDING_APPROVAL",
+        notApplicableFields: [],
+        weightKg: prod.unitWeightKg ?? 0,
+        enrichedText: [prod.slangKeywords, prod.techSpec].filter(Boolean).join(" | "),
+        groundingSources: [],
+        lastVerifiedAt: nowIso,
+        updatedAt: nowIso,
+        updatedByUid: firebaseUser?.uid || "pin-admin",
+        updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+      };
+
+      const res = await saveProductEnrichmentToCloud({
+        docData: nextDoc,
+        ...(existingDoc ? { existingDoc } : {}),
+        relationships: mergedRels,
+        previousSnapshot: prevSnap,
+        action: "save",
+        actorName: updatedBy.trim() || "ראמי מסארווה",
+        note: `שויך קשר מאומת ${asType}: ${rel.related_sku}`,
+      });
+      setRelationshipsByBaseSku((prev) => ({ ...prev, [normBase]: mergedRels }));
+      setCloudDocsBySku((prev) => ({ ...prev, [normBase]: nextDoc }));
+      setHistoryEntries((prev) => [res.historyEntry, ...prev]);
+      toast.success(`קשר ${rel.related_name} (${rel.related_sku}) אומץ כ-${asType}`);
+    },
+    [
+      products,
+      relationshipsByBaseSku,
+      cloudDocsBySku,
+      buildSnapshotForProduct,
+      firebaseUser,
+      updatedBy,
+    ],
+  );
+
+  const handleRollbackHistory = useCallback(
+    async (entry: EnrichmentHistoryEntry) => {
+      const prod = products.find((p) => skusMatch(p.sku, entry.sku));
+      const normSku = normalizeSku(entry.sku);
+      const prev = entry.previousSnapshot;
+      const currentSnap = prod ? buildSnapshotForProduct(prod) : entry.newSnapshot;
+      const nowIso = new Date().toISOString();
+
+      const restoredDoc: ProductCloudEnrichmentDoc = {
+        sku: normSku,
+        officialName: prod?.name || `מק״ט ${normSku}`,
+        manufacturer: prev.manufacturer,
+        mediaAndDocs: {
+          imageUrl: prev.imageUrl,
+          videoUrl: prev.videoUrl,
+          technicalSheetUrl: prev.technicalSheetUrl,
+          installationGuideUrl: prev.installationGuideUrl,
+          sourceDomain: prev.sourceDomain,
+          verifiedAt: prev.verificationStatus === "VERIFIED" ? nowIso : "",
+        },
+        verificationStatus: prev.verificationStatus,
+        workflowStatus: prev.workflowStatus,
+        notApplicableFields: prev.notApplicableFields,
+        weightKg: prev.weightKg,
+        enrichedText: prev.enrichedText,
+        groundingSources: cloudDocsBySku[normSku]?.groundingSources || [],
+        ...(prev.salesEngine ? { salesEngine: prev.salesEngine } : {}),
+        lastVerifiedAt: prev.verificationStatus === "VERIFIED" ? nowIso : "",
+        updatedAt: nowIso,
+        updatedByUid: firebaseUser?.uid || "pin-admin",
+        updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+      };
+
+      const res = await saveProductEnrichmentToCloud({
+        docData: restoredDoc,
+        ...(cloudDocsBySku[normSku] ? { existingDoc: cloudDocsBySku[normSku] } : {}),
+        relationships: prev.relationships,
+        previousSnapshot: currentSnap,
+        action: "rollback",
+        actorName: updatedBy.trim() || "ראמי מסארווה",
+        note: `שחזור לגרסה קודמת מתאריך ${new Date(entry.createdAt).toLocaleString("he-IL")}`,
+        forceOverwriteVerified: true,
+      });
+
+      setCloudDocsBySku((old) => ({ ...old, [normSku]: restoredDoc }));
+      setRelationshipsByBaseSku((old) => ({ ...old, [normSku]: prev.relationships }));
+      setHistoryEntries((old) => [res.historyEntry, ...old]);
+      toast.success(`מק״ט ${entry.sku} שוחזר בהצלחה לגרסה הקודמת!`);
+    },
+    [products, buildSnapshotForProduct, cloudDocsBySku, firebaseUser, updatedBy],
   );
 
   const saveRowStateToSheet = useCallback(
@@ -526,6 +1215,12 @@ export function KnowledgeEnrichmentWorkspace({
         complementarySkus: state.result.complementarySkus,
         imageUrl: state.editedImageUrl || "",
         videoUrl: state.editedVideoUrl || "",
+        manufacturer: state.result.step1Identity.manufacturer,
+        technicalSheetUrl:
+          state.result.step2Technical.technicalSheetUrl ||
+          state.result.step2Technical.manufacturerUrl,
+        installationGuideUrl: state.result.step2Technical.installationGuideUrl || "",
+        workflowStatus: "APPROVED",
       });
     },
     [rowStates, saveDirectToSheet],
@@ -593,7 +1288,7 @@ export function KnowledgeEnrichmentWorkspace({
       setBatchProgress({ running: false, completed: 0, total: 0, currentSku: "" });
       if (!batchAbortRef.current) {
         toast.success(
-          `האצווה הושלמה: ${okCount} מתוך ${candidates.length} מוצרים הועשרו ומוכנים לשמירה.`,
+          `האצווה הושלמה: ${okCount} מתוך ${candidates.length} מוצרים הועשרו וממתינים לאישור.`,
         );
       }
     },
@@ -613,18 +1308,46 @@ export function KnowledgeEnrichmentWorkspace({
       if (ok) savedOk++;
     }
     setSavingAll(false);
-    toast.success(`נשמרו ${savedOk} מתוך ${readySkus.length} מוצרים ל-מילון_לוגסטי`);
+    toast.success(`אושרו ונשמרו ${savedOk} מתוך ${readySkus.length} מוצרים ל-מילון_לוגסטי`);
   }, [rowStates, saveRowStateToSheet]);
+
+  const proposedSnapshotForActive = useMemo((): EnrichmentSnapshot | null => {
+    if (!activeProduct) return null;
+    if (activeRowState?.status === "ready" && activeRowState.result) {
+      const res = activeRowState.result;
+      return {
+        weightKg: activeRowState.editedWeightKg ?? res.weightKg,
+        enrichedText: activeRowState.editedText ?? res.enrichedText,
+        imageUrl: activeRowState.editedImageUrl || res.mediaAndDocs?.imageUrl || "",
+        videoUrl: activeRowState.editedVideoUrl || res.mediaAndDocs?.videoUrl || "",
+        technicalSheetUrl:
+          res.step2Technical.technicalSheetUrl || res.step2Technical.manufacturerUrl,
+        installationGuideUrl: res.step2Technical.installationGuideUrl || "",
+        manufacturer: res.step1Identity.manufacturer,
+        sourceDomain: res.step2Technical.sourceDomain || "",
+        verificationStatus: res.verificationStatus || "UNVERIFIED",
+        workflowStatus: "PENDING_APPROVAL",
+        notApplicableFields: activeCloudDoc?.notApplicableFields || [],
+        complementarySkus: res.complementarySkus,
+        relationships: activeRelationships || [],
+        ...(res.salesEngine ? { salesEngine: res.salesEngine } : {}),
+      };
+    }
+    if (activeCloudDoc?.workflowStatus === "PENDING_APPROVAL") {
+      return buildSnapshotForProduct(activeProduct);
+    }
+    return null;
+  }, [activeProduct, activeRowState, activeCloudDoc, activeRelationships, buildSnapshotForProduct]);
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-[#0f172a] text-white border-b border-slate-800 px-4 py-3">
-        <div className="mx-auto max-w-7xl flex items-center justify-between gap-3 flex-wrap">
+        <div className="mx-auto max-w-[1440px] flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3">
             <Link
               to="/"
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5"
             >
               <ArrowRight className="size-4" />
               <span>חזרה לקטלוג</span>
@@ -632,11 +1355,11 @@ export function KnowledgeEnrichmentWorkspace({
             <div>
               <h1 className="text-sm sm:text-base font-black flex items-center gap-2">
                 <Sparkles className="size-4 text-[#f59e0b]" />
-                <span>העשרת ידע 5 שלבים — מילון_לוגסטי (זמן אמת)</span>
+                <span>מנוע העשרת ידע והתאמת מוצרים — מילון_לוגיסט</span>
               </h1>
               <p className="text-[11px] text-slate-400">
-                ח. סבן חומרי בניין (1994) בע״מ • מדד מקצועיות מוצר, תצוגת נועה AI ומחולל חיפוש
-                והדבקה לגליון
+                ח. סבן חומרי בניין (1994) בע״מ • מדד משוקלל 9 רכיבים · קשרי חובה/משלימים · סנכרון
+                ענן וגיליון
               </p>
             </div>
           </div>
@@ -653,23 +1376,75 @@ export function KnowledgeEnrichmentWorkspace({
               />
             </div>
 
+            {firebaseUser ? (
+              <span className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#047857]/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1.5">
+                <Cloud className="size-3.5 text-emerald-400" />
+                <span>ענן מחובר ({firebaseUser.email})</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await googleSignInForDrive();
+                    toast.success("מחובר ל-Firebase Cloud לסנכרון קשרים והיסטוריה");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "שגיאה בחיבור Google");
+                  }
+                }}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[#f59e0b] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogIn className="size-3.5" />
+                <span>חבר Firebase Cloud</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setAutoPollEnabled((v) => !v)}
+              className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                autoPollEnabled
+                  ? "bg-slate-800 border-emerald-500/40 text-emerald-300"
+                  : "bg-slate-900 border-slate-700 text-slate-400"
+              }`}
+              title="בדיקת שינויים אוטומטית כל 45 שניות"
+            >
+              {autoPollEnabled ? "סנכרון אוטומטי פעיל" : "סנכרון ידני"}
+            </button>
+
             <button
               type="button"
               onClick={() => void handleRefreshCatalog()}
               disabled={isRefreshingCatalog}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw
                 className={`size-3.5 ${isRefreshingCatalog ? "animate-spin text-[#f59e0b]" : ""}`}
               />
-              <span>סנכרן מילון_לוגסטי ({dataSource === "fallback" ? "גיבוי" : "חי"})</span>
+              <span>
+                סנכרן מילון_לוגיסט ({dataSource === "fallback" ? "גיבוי" : "מחובר"}
+                {lastSyncedAt ? ` · ${lastSyncedAt}` : ""})
+              </span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-7xl px-4 py-5 space-y-5 flex-1">
-        {/* 1. Real-Time Product & Category Metrics Banner (Interactive Metric Cells) */}
+      <main className="mx-auto w-full max-w-[1440px] px-4 py-5 space-y-5 flex-1">
+        {/* Catalog Integrity Alert (Duplicates / Similar-Name Warnings) */}
+        {catalogIndex.alerts.length > 0 && (
+          <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="size-4 text-amber-600 shrink-0" />
+              <span className="font-bold truncate">
+                התראת תקינות אינדקס ({catalogIndex.alerts.length}):{" "}
+                {catalogIndex.alerts[0]?.message}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* 1. Real-Time Executive KPI Cards */}
         <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           <button
             type="button"
@@ -677,130 +1452,133 @@ export function KnowledgeEnrichmentWorkspace({
             className="text-right rounded-2xl bg-[#0f172a] hover:bg-slate-900 text-white p-3.5 transition-all cursor-pointer border border-slate-800"
           >
             <span className="text-[11px] font-bold text-slate-300 block">
-              מדד מקצועיות ({activeCategoryStats.category})
+              ציון ידע משוקלל ({activeCategoryStats.category})
             </span>
             <strong className="text-2xl font-black text-[#f59e0b] tabular-nums block mt-0.5">
               {activeCategoryStats.avgScore}%
             </strong>
-            <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-1">
+            <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-1 tabular-nums">
               <span>{activeCategoryStats.totalSkus.toLocaleString()} מק״טים</span>
-              <ArrowDownLeft className="size-3 text-[#f59e0b]" />
+              <span>· {activeCategoryStats.withGapsCount.toLocaleString()} עם חוסרים</span>
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => navigateToMissingGap("all", true)}
+            onClick={() => navigateToMissingGap("all", false)}
             className="text-right rounded-2xl bg-white hover:border-[#047857] border border-slate-200 p-3.5 transition-all cursor-pointer"
           >
-            <span className="text-[11px] font-bold text-emerald-700 block">מדד הצלחת העשרה</span>
+            <span className="text-[11px] font-bold text-emerald-700 block">ידע מלא ומאומת</span>
             <strong className="text-2xl font-black text-[#047857] tabular-nums block mt-0.5">
-              {activeCategoryStats.enrichmentSuccessRate}%
+              {activeCategoryStats.verifiedFullKnowledgeCount.toLocaleString()}
             </strong>
-            <span className="text-[10px] text-slate-500 block mt-1">
-              {activeCategoryStats.enrichedSuccessCount} / {activeCategoryStats.totalSkus} מאומתים
+            <span className="text-[10px] text-slate-500 block mt-1 tabular-nums">
+              התקדמות {activeCategoryStats.enrichmentProgressPct}% ·{" "}
+              {activeCategoryStats.verifiedManufacturerSourcesCount} מקורות יצרן
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => navigateToMissingGap("weight", true)}
+            onClick={() => navigateToMissingGap("no_manufacturer_source", false)}
             className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
-              gapFilter === "weight"
+              gapFilter === "no_manufacturer_source"
                 ? "bg-amber-50 border-amber-500 ring-2 ring-amber-400/30"
                 : "bg-white border-slate-200 hover:border-amber-400"
             }`}
           >
             <span className="text-[11px] font-bold text-amber-700 flex items-center justify-between gap-1">
-              <span>חסר משקל (0 ק״ג)</span>
+              <span>ללא מקור יצרן</span>
               <ArrowDownLeft className="size-3" />
             </span>
             <strong className="text-xl font-black text-amber-600 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingWeight.toLocaleString()}
+              {(
+                activeCategoryStats.totalSkus - activeCategoryStats.verifiedManufacturerSourcesCount
+              ).toLocaleString()}
             </strong>
-            <span className="text-[10px] text-slate-500">לחץ לניווט ופקודת משקל</span>
+            <span className="text-[10px] text-slate-500">לחץ לסינון מוצרים ללא מקור</span>
           </button>
 
           <button
             type="button"
-            onClick={() => navigateToMissingGap("application", true)}
+            onClick={() => navigateToMissingGap("missing_complements", false)}
             className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
-              gapFilter === "application"
+              gapFilter === "missing_complements"
                 ? "bg-rose-50 border-rose-500 ring-2 ring-rose-400/30"
                 : "bg-white border-slate-200 hover:border-rose-400"
             }`}
           >
             <span className="text-[11px] font-bold text-rose-700 flex items-center justify-between gap-1">
-              <span>חסר יישום ובטיחות</span>
+              <span>חסרי קשרי מוצרים</span>
               <ArrowDownLeft className="size-3" />
             </span>
             <strong className="text-xl font-black text-rose-600 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingApplication.toLocaleString()}
+              {activeCategoryStats.missingRelationshipsCount.toLocaleString()}
             </strong>
-            <span className="text-[10px] text-slate-500">לחץ לניווט לשיטת יישום</span>
+            <span className="text-[10px] text-slate-500">מוצרי חובה / משלימים חסרים</span>
           </button>
 
           <button
             type="button"
-            onClick={() => navigateToMissingGap("slang", true)}
+            onClick={() => navigateToMissingGap("no_spec", true)}
             className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
-              gapFilter === "slang"
-                ? "bg-amber-50 border-amber-500 ring-2 ring-amber-400/30"
-                : "bg-white border-slate-200 hover:border-slate-400"
-            }`}
-          >
-            <span className="text-[11px] font-bold text-slate-700 flex items-center justify-between gap-1">
-              <span>חסר סלנג / ערבית</span>
-              <ArrowDownLeft className="size-3" />
-            </span>
-            <strong className="text-xl font-black text-slate-900 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingSlang.toLocaleString()}
-            </strong>
-            <span className="text-[10px] text-slate-500">לחץ לניווט למונחי קבלנים</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateToMissingGap("spec", true)}
-            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
-              gapFilter === "spec"
+              gapFilter === "no_spec" || gapFilter === "spec"
                 ? "bg-emerald-50 border-[#047857] ring-2 ring-emerald-500/30"
                 : "bg-white border-slate-200 hover:border-[#047857]"
             }`}
           >
             <span className="text-[11px] font-bold text-slate-700 flex items-center justify-between gap-1">
-              <span>חסר מפרט / מדיה</span>
+              <span>חסרי מפרט טכני</span>
               <ArrowDownLeft className="size-3" />
             </span>
             <strong className="text-xl font-black text-slate-900 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingSpec.toLocaleString()} /{" "}
+              {activeCategoryStats.missingSpec.toLocaleString()}
+            </strong>
+            <span className="text-[10px] text-slate-500">לחץ לניווט ופקודת מפרט ות״י</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateToMissingGap("no_video", true)}
+            className={`text-right rounded-2xl border p-3.5 transition-all cursor-pointer ${
+              gapFilter === "no_video" || gapFilter === "video"
+                ? "bg-amber-50 border-amber-500 ring-2 ring-amber-400/30"
+                : "bg-white border-slate-200 hover:border-slate-400"
+            }`}
+          >
+            <span className="text-[11px] font-bold text-slate-700 flex items-center justify-between gap-1">
+              <span>חסר סרטון / תמונה</span>
+              <ArrowDownLeft className="size-3" />
+            </span>
+            <strong className="text-xl font-black text-slate-900 tabular-nums block mt-0.5">
+              {activeCategoryStats.missingVideo.toLocaleString()} /{" "}
               {activeCategoryStats.missingImage.toLocaleString()}
             </strong>
-            <span className="text-[10px] text-slate-500">לחץ לניווט למפרט ות״י</span>
+            <span className="text-[10px] text-slate-500">וידאו הדרכה ותמונות יצרן</span>
           </button>
         </section>
 
-        {/* Real-Time Category Metrics Strip (25+ Categories + Missing Data Navigation Cells) */}
-        <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-4">
+        {/* 2. Live 25+ Category Monitor & Search/Filter Toolbar */}
+        <section className="rounded-2xl bg-white border border-slate-200 p-4 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <h2 className="text-xs sm:text-sm font-black text-[#0f172a] flex items-center gap-1.5">
                 <BarChart3 className="size-4 text-[#047857]" />
                 <span>
-                  מדדי קטגוריה בזמן אמת ({categorySummary.byCategory.length} קטגוריות — לחיצה מעדכנת
-                  ומעתיקה פקודה)
+                  מוניטור קטגוריות חי ({categorySummary.byCategory.length} קטגוריות — לחיצה מעדכנת
+                  ומעתיקה פקודת מחקר)
                 </span>
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                קטגוריה פעילה: <strong className="text-[#047857]">{selectedCategory}</strong> ·
-                לחיצה על כל קטגוריה או תא מדד תעדכן מיד את פקודת החיפוש המקצועית ותעתיק אותה ללוח
+                קטגוריה פעילה: <strong className="text-[#047857]">{selectedCategory}</strong> · כל
+                עריכה או אישור מעדכנים מיידית את הציונים והחוסרים
               </p>
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => void copyCommandForSelection(selectedCategory, gapFilter, false)}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#f59e0b] hover:bg-amber-400 text-[#0f172a] text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#f59e0b] hover:bg-amber-400 text-[#0f172a] text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {copiedCategoryName === selectedCategory ? (
                   <>
@@ -817,7 +1595,7 @@ export function KnowledgeEnrichmentWorkspace({
               <button
                 type="button"
                 onClick={() => selectBatchOfIncomplete(20)}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckSquare className="size-3.5 text-[#f59e0b]" />
                 <span>בחר 20 חסרים</span>
@@ -825,7 +1603,7 @@ export function KnowledgeEnrichmentWorkspace({
               <button
                 type="button"
                 onClick={() => selectBatchOfIncomplete(30)}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[34px] px-3 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckSquare className="size-3.5 text-[#f59e0b]" />
                 <span>בחר 30 חסרים</span>
@@ -834,7 +1612,7 @@ export function KnowledgeEnrichmentWorkspace({
                 <button
                   type="button"
                   onClick={() => setCheckedSkus({})}
-                  className="min-h-[36px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
+                  className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer"
                 >
                   נקה בחירה ({selectedCheckedProducts.length})
                 </button>
@@ -842,14 +1620,14 @@ export function KnowledgeEnrichmentWorkspace({
             </div>
           </div>
 
-          {/* 25+ Real-Time Category Metric Cards Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 max-h-64 overflow-y-auto p-0.5">
+          {/* 25+ Category Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 max-h-60 overflow-y-auto p-0.5">
             <button
               type="button"
               onClick={() => selectCategoryAndUpdateCommand("הכל", true)}
-              className={`rounded-2xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+              className={`rounded-xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1 ${
                 selectedCategory === "הכל"
-                  ? "bg-[#0f172a] text-white border-[#0f172a] shadow-sm"
+                  ? "bg-[#0f172a] text-white border-[#0f172a]"
                   : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
               }`}
             >
@@ -861,170 +1639,66 @@ export function KnowledgeEnrichmentWorkspace({
                   <Check className="size-3.5 text-[#f59e0b] shrink-0" />
                 )}
               </div>
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] opacity-85 tabular-nums">
-                  <span>ציון {categorySummary.overall.avgScore}%</span>
-                  <span>הצלחה {categorySummary.overall.enrichmentSuccessRate}%</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-black/15 overflow-hidden">
-                  <div
-                    className="h-full bg-[#f59e0b]"
-                    style={{ width: `${categorySummary.overall.avgScore}%` }}
-                  />
-                </div>
+              <div className="text-[10px] opacity-85 tabular-nums flex justify-between">
+                <span>ממוצע {categorySummary.overall.avgScore}%</span>
+                <span>מאומתים {categorySummary.overall.verifiedFullKnowledgeCount}</span>
+              </div>
+              <div className="h-1 rounded-full bg-black/15 overflow-hidden">
+                <div
+                  className="h-full bg-[#f59e0b]"
+                  style={{ width: `${categorySummary.overall.enrichmentProgressPct}%` }}
+                />
               </div>
             </button>
 
             {categorySummary.byCategory.map((cat) => {
               const isSelected = selectedCategory === cat.category;
-              const isCopied = copiedCategoryName === cat.category;
               return (
                 <button
                   key={cat.category}
                   type="button"
                   onClick={() => selectCategoryAndUpdateCommand(cat.category, true)}
-                  className={`rounded-2xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+                  className={`rounded-xl border px-3 py-2 text-right transition-all cursor-pointer flex flex-col justify-between gap-1 ${
                     isSelected
-                      ? "bg-[#047857] text-white border-[#047857] shadow-sm ring-2 ring-emerald-500/25"
-                      : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
+                      ? "bg-[#047857] text-white border-[#047857]"
+                      : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs font-black truncate">
                       {cat.category} ({cat.totalSkus})
                     </span>
-                    {isCopied ? (
-                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-[#f59e0b] text-[#0f172a] shrink-0">
-                        הועתק
-                      </span>
-                    ) : (
-                      <Copy className="size-3 opacity-60 shrink-0" />
-                    )}
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px] opacity-90 tabular-nums">
+                  <div className="text-[10px] opacity-90 tabular-nums space-y-0.5">
+                    <div className="flex justify-between">
                       <span>ציון {cat.avgScore}%</span>
-                      <span>חסר משקל: {cat.missingWeight}</span>
+                      <span>חסר קשר: {cat.missingRelationshipsCount}</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-black/15 overflow-hidden">
-                      <div
-                        className={`h-full ${isSelected ? "bg-[#f59e0b]" : "bg-[#047857]"}`}
-                        style={{ width: `${cat.avgScore}%` }}
-                      />
+                    <div className="flex justify-between opacity-75">
+                      <span>מקור: {cat.verifiedManufacturerSourcesCount}</span>
+                      <span>מפרט חסר: {cat.missingSpec}</span>
                     </div>
+                  </div>
+                  <div className="h-1 rounded-full bg-black/15 overflow-hidden">
+                    <div
+                      className={`h-full ${isSelected ? "bg-[#f59e0b]" : "bg-[#047857]"}`}
+                      style={{ width: `${cat.enrichmentProgressPct}%` }}
+                    />
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* Interactive Missing-Data Metric Cells (Dynamic Navigation per Gap) */}
-          <div className="rounded-2xl bg-[#f8fafc] border border-slate-200 p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-[11px] font-black text-[#0f172a]">
-                תאי מדד וניווט דינאמי לכל נתון חסר בקטגוריה &quot;{selectedCategory}&quot;
-              </span>
-              <span className="text-[10px] text-slate-500">
-                לחיצה על כל תא מדד תפתח את פקודת החיפוש הממוקדת לנתון החסר ותעתיק אותה אוטומטית
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-              {(
-                [
-                  {
-                    id: "weight",
-                    label: "חסר משקל (0 ק״ג)",
-                    missing: activeCategoryStats.missingWeight,
-                  },
-                  {
-                    id: "application",
-                    label: "חסר שיטת יישום",
-                    missing: activeCategoryStats.missingApplication,
-                  },
-                  {
-                    id: "slang",
-                    label: "חסר סלנג / ערבית",
-                    missing: activeCategoryStats.missingSlang,
-                  },
-                  {
-                    id: "spec",
-                    label: "חסר מפרט טכני ות״י",
-                    missing: activeCategoryStats.missingSpec,
-                  },
-                  {
-                    id: "image",
-                    label: "חסרה תמונה",
-                    missing: activeCategoryStats.missingImage,
-                  },
-                  {
-                    id: "video",
-                    label: "חסר סרטון",
-                    missing: activeCategoryStats.missingVideo,
-                  },
-                ] as Array<{ id: GapType; label: string; missing: number }>
-              ).map((cell) => {
-                const total = Math.max(1, activeCategoryStats.totalSkus);
-                const completePct = Math.max(
-                  0,
-                  Math.min(100, Math.round(((total - cell.missing) / total) * 100)),
-                );
-                const isActiveCell = gapFilter === cell.id;
-
-                return (
-                  <button
-                    key={cell.id}
-                    type="button"
-                    onClick={() => navigateToMissingGap(cell.id, true)}
-                    className={`rounded-xl border p-2.5 text-right transition-all cursor-pointer space-y-1.5 ${
-                      isActiveCell
-                        ? "bg-[#0f172a] text-white border-[#f59e0b] ring-2 ring-[#f59e0b]/40"
-                        : "bg-white text-slate-800 border-slate-200 hover:border-[#047857]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-black leading-tight">{cell.label}</span>
-                      <ArrowDownLeft
-                        className={`size-3.5 shrink-0 ${
-                          isActiveCell ? "text-[#f59e0b]" : "text-slate-400"
-                        }`}
-                      />
-                    </div>
-                    <div className="flex items-baseline justify-between text-xs tabular-nums">
-                      <strong
-                        className={`text-sm font-black ${
-                          isActiveCell
-                            ? "text-[#f59e0b]"
-                            : cell.missing > 0
-                              ? "text-rose-600"
-                              : "text-[#047857]"
-                        }`}
-                      >
-                        {cell.missing.toLocaleString()}
-                      </strong>
-                      <span className="text-[10px] opacity-75">השלמה {completePct}%</span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-slate-200/80 overflow-hidden">
-                      <div
-                        className={`h-full ${isActiveCell ? "bg-[#f59e0b]" : "bg-[#047857]"}`}
-                        style={{ width: `${completePct}%` }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Search & Gap Filter Bar */}
-          <div className="flex flex-col md:flex-row gap-2.5 pt-2 border-t border-slate-100">
-            <div className="relative flex-1">
+          {/* Search & 8 Required Smart Filters + Legacy Filters */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+            <div className="relative">
               <Search className="size-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="חפש מק״ט, שם רשמי, סלנג או מילת חיפוש בערבית..."
+                placeholder="חפש מק״ט, שם מוצר, יצרן, סלנג קבלנים או מילת חיפוש בערבית..."
                 className="w-full h-10 pr-9 pl-3 rounded-xl border border-slate-200 bg-[#f8fafc] text-xs focus:outline-none focus:ring-2 focus:ring-[#047857]"
               />
             </div>
@@ -1034,22 +1708,26 @@ export function KnowledgeEnrichmentWorkspace({
               {(
                 [
                   { id: "all", label: "הכל" },
+                  { id: "no_knowledge", label: "ללא ידע" },
+                  { id: "no_manufacturer_source", label: "ללא מקור יצרן" },
+                  { id: "no_spec", label: "ללא מפרט טכני" },
+                  { id: "no_image", label: "ללא תמונה" },
+                  { id: "no_video", label: "ללא סרטון" },
+                  { id: "missing_complements", label: "משלימים חסרים" },
+                  { id: "unverified_required", label: "חובה לא מאומת" },
+                  { id: "ready_for_approval", label: `מוכנים לאישור (${readyCount})` },
                   { id: "weight", label: "חסר משקל" },
-                  { id: "application", label: "חסר שיטת יישום" },
+                  { id: "application", label: "חסר יישום" },
                   { id: "slang", label: "חסר סלנג/ערבית" },
-                  { id: "spec", label: "חסר מפרט טכני" },
-                  { id: "image", label: "חסרה תמונה" },
-                  { id: "video", label: "חסר סרטון" },
-                  { id: "ready_to_save", label: `מוכנים לשמירה (${readyCount})` },
-                ] as const
+                ] as Array<{ id: QuickGapFilter; label: string }>
               ).map((pill) => (
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => navigateToMissingGap(pill.id, false)}
-                  className={`min-h-[32px] px-2.5 py-1 rounded-xl text-[11px] font-bold cursor-pointer ${
+                  onClick={() => setGapFilter(pill.id)}
+                  className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
                     gapFilter === pill.id
-                      ? "bg-[#f59e0b] text-[#0f172a]"
+                      ? "bg-[#0f172a] text-[#f59e0b]"
                       : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                   }`}
                 >
@@ -1060,13 +1738,13 @@ export function KnowledgeEnrichmentWorkspace({
           </div>
         </section>
 
-        {/* Mode Switcher: External Prompt + Paste vs Internal Gemini Runner */}
+        {/* 3. Mode Switcher: External Prompt + Paste vs Internal Gemini Runner */}
         <div ref={commandSectionRef} className="scroll-mt-20 space-y-4">
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => setActiveTab("external")}
-              className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
                 activeTab === "external"
                   ? "bg-[#0f172a] text-[#f59e0b]"
                   : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
@@ -1081,18 +1759,17 @@ export function KnowledgeEnrichmentWorkspace({
             <button
               type="button"
               onClick={() => setActiveTab("internal_ai")}
-              className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 cursor-pointer transition-colors ${
                 activeTab === "internal_ai"
                   ? "bg-[#047857] text-white"
                   : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
               <Sparkles className="size-4" />
-              <span>מנוע AI פנימי (5 שלבים) + השוואת Diff</span>
+              <span>מנוע AI פנימי (5 שלבים + מקורות + מכירה)</span>
             </button>
           </div>
 
-          {/* Active Top Workflow Panel */}
           {activeTab === "external" ? (
             <ExternalPromptAndPastePanel
               activeCategory={selectedCategory}
@@ -1101,18 +1778,19 @@ export function KnowledgeEnrichmentWorkspace({
               selectedProducts={selectedCheckedProducts}
               filteredIncompleteProducts={incompleteFilteredProducts}
               catalog={products}
-              onSelectGapFilter={(gap) => navigateToMissingGap(gap, false)}
+              onSelectGapFilter={(gap) => setGapFilter(gap)}
               onSaveDirect={saveDirectToSheet}
             />
           ) : (
-            <section className="rounded-3xl bg-white border border-slate-200 p-4 space-y-3">
+            <section className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-black text-[#0f172a]">
-                    הרצת אצווה אוטומטית בתוך Gemini Studio (Google Search Grounding)
+                    הרצת אצווה אוטומטית עם Google Search Grounding (לא דורס לפני אישור)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    מריץ 5 שלבים בזמן אמת מול קטלוג מילון_לוגסטי עם השהיית הגנה מפני חריגת מכסה.
+                    מאמת מקורות יצרן, מחלץ מוצרי חובה ומשלימים באינדקס מילון_לוגיסט, ושומר כהצעה
+                    ממתינה לאישור.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1122,7 +1800,7 @@ export function KnowledgeEnrichmentWorkspace({
                         key={batchSize}
                         type="button"
                         onClick={() => void runBatch(batchSize)}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Play className="size-3.5 text-[#f59e0b]" />
                         <span>הרץ אצווה ({batchSize})</span>
@@ -1134,7 +1812,7 @@ export function KnowledgeEnrichmentWorkspace({
                       onClick={() => {
                         batchAbortRef.current = true;
                       }}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Square className="size-3.5" />
                       <span>
@@ -1148,31 +1826,31 @@ export function KnowledgeEnrichmentWorkspace({
                       type="button"
                       onClick={() => void handleSaveAllReady()}
                       disabled={savingAll}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       {savingAll ? (
                         <Loader2 className="size-3.5 animate-spin" />
                       ) : (
                         <Save className="size-3.5" />
                       )}
-                      <span>שמור מוכנים ({readyCount})</span>
+                      <span>אשר ושמור הכל לגיליון ({readyCount})</span>
                     </button>
                   )}
                 </div>
               </div>
 
               {batchProgress.running && (
-                <div className="rounded-2xl bg-slate-900 text-white p-3 space-y-2">
+                <div className="rounded-xl bg-slate-900 text-white p-3 space-y-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-bold flex items-center gap-2">
                       <Loader2 className="size-4 animate-spin text-[#f59e0b]" />
-                      <span>מעבד מק״ט {batchProgress.currentSku}...</span>
+                      <span>מאמת מק״ט {batchProgress.currentSku}...</span>
                     </span>
                     <span className="font-mono tabular-nums">
                       {batchProgress.completed} / {batchProgress.total}
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
                     <div
                       className="h-full bg-[#f59e0b] transition-all duration-300"
                       style={{
@@ -1190,307 +1868,315 @@ export function KnowledgeEnrichmentWorkspace({
           )}
         </div>
 
-        {/* Split Workspace: Live Product List + Inspector & Noa AI Preview */}
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Product List (5 cols) */}
-          <div className="lg:col-span-5 rounded-3xl bg-white border border-slate-200 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-              <span className="text-xs font-black text-slate-800">
-                מוצרים מסוננים ({filteredProducts.length.toLocaleString()})
+        {/* 4. Context-Preserving Related Product Breadcrumb */}
+        {currentBaseContextProduct && activeProduct && (
+          <div className="rounded-xl bg-[#0f172a] text-white px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap border border-amber-500/40">
+            <div className="text-xs flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded bg-[#f59e0b] text-[#0f172a] font-black">
+                הקשר שמור
               </span>
-              <span className="text-[11px] text-slate-500">
-                {selectedCheckedProducts.length} מסומנים לפקודה
+              <span>
+                צופה במוצר קשור <strong>{activeProduct.name}</strong> ({activeProduct.sku}) מתוך
+                מוצר הבסיס{" "}
+                <strong className="text-[#f59e0b]">
+                  {currentBaseContextProduct.name} ({currentBaseContextProduct.sku})
+                </strong>
               </span>
             </div>
+            <button
+              type="button"
+              onClick={returnToBaseProduct}
+              className="min-h-[32px] px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowRight className="size-3.5 text-[#f59e0b]" />
+              <span>חזרה למוצר הבסיס ({currentBaseContextProduct.sku})</span>
+            </button>
+          </div>
+        )}
 
-            <div className="max-h-[75vh] overflow-y-auto divide-y divide-slate-100">
-              {filteredProducts.slice(0, 120).map((product) => {
-                const st = rowStates[product.sku];
-                const m = productMetricsMap.get(product.sku);
-                const isSelected = activeProduct?.sku === product.sku;
-                const isChecked = Boolean(checkedSkus[product.sku]);
-                const score = m?.score ?? 0;
-
-                return (
-                  <div
-                    key={product.sku}
-                    onClick={() => setSelectedSku(product.sku)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") setSelectedSku(product.sku);
-                    }}
-                    className={`p-3.5 transition-colors cursor-pointer space-y-2 ${
-                      isSelected
-                        ? "bg-emerald-50/70 border-r-4 border-[#047857]"
-                        : "hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={(e) => {
-                            e.stopPropagation();
-                            setCheckedSkus((prev) => ({
-                              ...prev,
-                              [product.sku]: !prev[product.sku],
-                            }));
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          aria-label={`סמן מק״ט ${product.sku}`}
-                          className="mt-1 size-4 accent-[#047857] cursor-pointer"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono text-xs font-black text-[#0f172a] bg-slate-100 px-2 py-0.5 rounded-md">
-                              {product.sku}
-                            </span>
-                            <span className="text-[11px] font-semibold text-slate-500">
-                              {product.category}
-                            </span>
-                            <span
-                              className={`text-[11px] font-black px-2 py-0.5 rounded-md tabular-nums ${
-                                score >= 80
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : score >= 50
-                                    ? "bg-amber-100 text-amber-800"
-                                    : "bg-rose-100 text-rose-800"
-                              }`}
-                            >
-                              {score}%
-                            </span>
-                          </div>
-                          <p className="text-sm font-bold text-slate-900 mt-1 line-clamp-2">
-                            {product.name}
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedSku(product.sku);
-                          void enrichSingleSku(product.sku);
-                        }}
-                        disabled={st?.status === "running"}
-                        className="shrink-0 min-h-[32px] px-2.5 py-1 rounded-xl bg-[#0f172a] hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        {st?.status === "running" ? (
-                          <Loader2 className="size-3 animate-spin text-[#f59e0b]" />
-                        ) : (
-                          <Sparkles className="size-3 text-[#f59e0b]" />
-                        )}
-                        <span>AI</span>
-                      </button>
-                    </div>
-
-                    {/* Gap micro-badges */}
-                    <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-bold ${
-                          m?.flags.hasWeight
-                            ? "bg-slate-100 text-slate-700"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {m?.flags.hasWeight ? `${product.unitWeightKg} ק״ג` : "חסר משקל"}
-                      </span>
-                      {!m?.flags.hasApplication && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
-                          חסר יישום
-                        </span>
-                      )}
-                      {(!m?.flags.hasHebrewSlang || !m?.flags.hasArabicKeywords) && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-bold">
-                          חסר סלנג/ערבית
-                        </span>
-                      )}
-                      {!m?.flags.hasImage && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold">
-                          חסרה תמונה
-                        </span>
-                      )}
-                      {!m?.flags.hasVideo && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold">
-                          חסר סרטון
-                        </span>
-                      )}
-                      {st?.status === "saved" && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold">
-                          נשמר ({st.savedAt})
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+        {/* 5. Single-Row Smart Product Table */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-1 text-xs">
+            <span className="font-black text-[#0f172a]">
+              טבלת מערכת ידע וקשרים ({filteredProducts.length.toLocaleString()} מוצרים מסוננים)
+            </span>
+            <span className="text-slate-500">
+              {selectedCheckedProducts.length} מסומנים לפקודה · לחיצה על כל מק״ט קשור שומרת את הבסיס
+            </span>
           </div>
 
-          {/* Right Inspector: Noa AI Live Preview + 5-Step AI Diff (7 cols) */}
-          <div className="lg:col-span-7 space-y-4">
-            {activeProduct ? (
-              <>
-                <NoaAiPreviewCard
-                  product={activeProduct}
-                  catalog={products}
-                  onSaveDirect={saveDirectToSheet}
-                  onSelectSku={setSelectedSku}
-                />
+          <EnrichmentProductTable
+            products={filteredProducts}
+            metricsMap={productMetricsMap}
+            rowStates={rowStates}
+            selectedSku={activeProduct?.sku || ""}
+            checkedSkus={checkedSkus}
+            onSelectSku={(sku) => {
+              setBaseContextStack([]);
+              setSelectedSku(sku);
+            }}
+            onInspectRelatedSku={inspectRelatedSku}
+            onToggleCheck={(sku) => setCheckedSkus((prev) => ({ ...prev, [sku]: !prev[sku] }))}
+            onRunAi={(sku) => void enrichSingleSku(sku)}
+            onOpenSmartComplement={(prod) => {
+              const norm = normalizeSku(prod.sku);
+              const doc = cloudDocsBySku[norm];
+              const rels = relationshipsByBaseSku[norm];
+              const sol = findSmartComplementsForProduct({
+                product: prod,
+                catalog: products,
+                catalogIndex,
+                ...(rels ? { storedRelationships: rels } : {}),
+                ...(doc ? { cloudDoc: doc } : {}),
+              });
+              setSmartComplementModal(sol);
+            }}
+          />
+        </section>
 
-                {/* Optional 5-Step AI Result & Diff Cards if enriched via Gemini */}
-                {activeRowState?.status === "error" && (
-                  <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-2.5 text-xs text-rose-800">
-                    <AlertTriangle className="size-4 shrink-0 mt-0.5 text-rose-600" />
-                    <div>
-                      <p className="font-bold">
-                        שגיאת מנוע AI פנימי (המשך עם מחולל פקודת החיפוש למעלה)
-                      </p>
-                      <p className="mt-0.5">{activeRowState.error}</p>
-                    </div>
+        {/* 6. Active Product Deep Inspector + Diff Approval + History Rollback */}
+        <section ref={inspectorRef} className="space-y-4">
+          {activeProduct ? (
+            <>
+              <NoaAiPreviewCard
+                product={activeProduct}
+                catalog={products}
+                {...(activeCloudDoc ? { cloudDoc: activeCloudDoc } : {})}
+                {...(activeRelationships ? { storedRelationships: activeRelationships } : {})}
+                onSaveDirect={saveDirectToSheet}
+                onToggleNotApplicable={handleToggleNotApplicable}
+                onInspectRelatedSku={inspectRelatedSku}
+                onOpenSmartComplement={(prod) => {
+                  const norm = normalizeSku(prod.sku);
+                  const doc = cloudDocsBySku[norm];
+                  const rels = relationshipsByBaseSku[norm];
+                  setSmartComplementModal(
+                    findSmartComplementsForProduct({
+                      product: prod,
+                      catalog: products,
+                      catalogIndex,
+                      ...(rels ? { storedRelationships: rels } : {}),
+                      ...(doc ? { cloudDoc: doc } : {}),
+                    }),
+                  );
+                }}
+              />
+
+              <ApprovalDiffAndHistoryPanel
+                product={activeProduct}
+                {...(activeCloudDoc ? { cloudDoc: activeCloudDoc } : {})}
+                proposedSnapshot={proposedSnapshotForActive}
+                historyEntries={historyEntries}
+                onApproveProposal={async (snap) =>
+                  saveDirectToSheet({
+                    sku: activeProduct.sku,
+                    weightKg: snap.weightKg,
+                    enrichedText: snap.enrichedText,
+                    complementarySkus: snap.complementarySkus,
+                    imageUrl: snap.imageUrl,
+                    videoUrl: snap.videoUrl,
+                    manufacturer: snap.manufacturer,
+                    technicalSheetUrl: snap.technicalSheetUrl,
+                    installationGuideUrl: snap.installationGuideUrl,
+                    workflowStatus: "APPROVED",
+                  })
+                }
+                onRejectProposal={async (reason) => {
+                  const norm = normalizeSku(activeProduct.sku);
+                  const prevSnap = buildSnapshotForProduct(activeProduct);
+                  const existingDoc = cloudDocsBySku[norm];
+                  if (existingDoc) {
+                    const rejectedDoc: ProductCloudEnrichmentDoc = {
+                      ...existingDoc,
+                      workflowStatus: "REJECTED",
+                      updatedAt: new Date().toISOString(),
+                    };
+                    await saveProductEnrichmentToCloud({
+                      docData: rejectedDoc,
+                      existingDoc,
+                      relationships: activeRelationships || [],
+                      previousSnapshot: prevSnap,
+                      action: "reject",
+                      actorName: updatedBy.trim() || "ראמי מסארווה",
+                      note: reason,
+                    });
+                    setCloudDocsBySku((prev) => ({ ...prev, [norm]: rejectedDoc }));
+                  }
+                  setRowStates((prev) => {
+                    const copy = { ...prev };
+                    delete copy[activeProduct.sku];
+                    return copy;
+                  });
+                  toast.info(`הצעת מק״ט ${activeProduct.sku} סומנה כנדחתה.`);
+                }}
+                onRollbackHistory={handleRollbackHistory}
+              />
+
+              {activeRowState?.status === "error" && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-2.5 text-xs text-rose-800">
+                  <AlertTriangle className="size-4 shrink-0 mt-0.5 text-rose-600" />
+                  <div>
+                    <p className="font-bold">
+                      שגיאת מנוע AI פנימי (המשך עם מחולל פקודת החיפוש למעלה)
+                    </p>
+                    <p className="mt-0.5">{activeRowState.error}</p>
                   </div>
-                )}
+                </div>
+              )}
 
-                {activeRowState?.result && (
-                  <div className="rounded-3xl bg-white border border-slate-200 p-5 space-y-4">
-                    <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-3">
-                      <h3 className="text-sm font-black text-[#047857] flex items-center gap-1.5">
-                        <CheckCircle2 className="size-4" />
-                        <span>תוצאת מנוע 5 השלבים (Gemini + Google Search)</span>
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => void saveRowStateToSheet(activeProduct.sku)}
-                        className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Save className="size-3.5" />
-                        <span>שמור תוצאת AI ל-מילון_לוגסטי</span>
-                      </button>
+              {activeRowState?.result && (
+                <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-100 pb-3">
+                    <h3 className="text-sm font-black text-[#047857] flex items-center gap-1.5">
+                      <CheckCircle2 className="size-4" />
+                      <span>תוצאת מנוע 5 השלבים (Gemini + Google Search Grounding)</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => void saveRowStateToSheet(activeProduct.sku)}
+                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Save className="size-3.5" />
+                      <span>אשר ושמור למילון_לוגיסט</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                      <h4 className="font-black text-[#0f172a]">
+                        שלב 1 — זיהוי, יצרן וסלנג (
+                        {activeRowState.result.step1Identity.manufacturer})
+                      </h4>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeRowState.result.step1Identity.hebrewSlang.map((s) => (
+                          <span key={s} className="px-2 py-0.5 rounded bg-slate-100 font-semibold">
+                            {s}
+                          </span>
+                        ))}
+                        {activeRowState.result.step1Identity.arabicKeywords.map((ar) => (
+                          <span
+                            key={ar}
+                            className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-bold"
+                          >
+                            {ar}
+                          </span>
+                        ))}
+                      </div>
                     </div>
 
-                    {/* Step 1-5 Compact Cards */}
-                    <div className="space-y-3 text-xs">
-                      <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
-                        <h4 className="font-black text-[#0f172a]">
-                          שלב 1 — זיהוי, סלנג וערבית (
-                          {activeRowState.result.step1Identity.manufacturer})
-                        </h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {activeRowState.result.step1Identity.hebrewSlang.map((s) => (
-                            <span
-                              key={s}
-                              className="px-2 py-0.5 rounded bg-slate-100 font-semibold"
-                            >
-                              {s}
-                            </span>
-                          ))}
-                          {activeRowState.result.step1Identity.arabicKeywords.map((ar) => (
-                            <span
-                              key={ar}
-                              className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-bold"
-                            >
-                              {ar}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                      <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
+                        <BookOpenCheck className="size-4 text-[#047857]" />
+                        <span>שלב 2 — תקן, כיסוי ודף יצרן</span>
+                      </h4>
+                      <p>
+                        <strong>תקן:</strong>{" "}
+                        {activeRowState.result.step2Technical.israeliStandard || "—"} ·{" "}
+                        <strong>סיווג:</strong>{" "}
+                        {activeRowState.result.step2Technical.gradeClass || "—"} ·{" "}
+                        <strong>כיסוי:</strong>{" "}
+                        {activeRowState.result.step2Technical.coverageRate || "—"}
+                      </p>
+                      {activeRowState.result.step2Technical.manufacturerUrl && (
+                        <a
+                          href={activeRowState.result.step2Technical.manufacturerUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-bold text-[#047857] hover:underline"
+                        >
+                          <Globe className="size-3.5" />
+                          <span>קישור מאומת לדף היצרן</span>
+                          <ExternalLink className="size-3" />
+                        </a>
+                      )}
+                    </div>
 
-                      <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
-                        <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
-                          <BookOpenCheck className="size-4 text-[#047857]" />
-                          <span>שלב 2 — תקן, כיסוי ודף יצרן</span>
-                        </h4>
-                        <p>
-                          <strong>תקן:</strong>{" "}
-                          {activeRowState.result.step2Technical.israeliStandard} ·{" "}
-                          <strong>סיווג:</strong>{" "}
-                          {activeRowState.result.step2Technical.gradeClass || "—"} ·{" "}
-                          <strong>כיסוי:</strong>{" "}
-                          {activeRowState.result.step2Technical.coverageRate || "—"}
-                        </p>
-                        {activeRowState.result.step2Technical.manufacturerUrl && (
-                          <a
-                            href={activeRowState.result.step2Technical.manufacturerUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-bold text-[#047857] hover:underline"
-                          >
-                            <Globe className="size-3.5" />
-                            <span>קישור מאומת לדף היצרן</span>
-                            <ExternalLink className="size-3" />
-                          </a>
-                        )}
-                      </div>
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-1.5">
+                      <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
+                        <Truck className="size-4 text-[#f59e0b]" />
+                        <span>שלב 3 — משקל יח׳ ושיבוץ 5 טון</span>
+                      </h4>
+                      <p className="font-bold flex items-center gap-1.5">
+                        <Weight className="size-3.5 text-[#047857]" />
+                        <span>{activeRowState.result.step3Logistics.weightKg} ק״ג</span> ·{" "}
+                        <span className="text-amber-800">
+                          {activeRowState.result.step3Logistics.fiveTonTruckRule}
+                        </span>
+                      </p>
+                    </div>
 
-                      <div className="rounded-2xl border border-slate-200 p-3.5 space-y-1.5">
-                        <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
-                          <Truck className="size-4 text-[#f59e0b]" />
-                          <span>שלב 3 — משקל יח׳ ושיבוץ 5 טון</span>
-                        </h4>
-                        <p className="font-bold flex items-center gap-1.5">
-                          <Weight className="size-3.5 text-[#047857]" />
-                          <span>{activeRowState.result.step3Logistics.weightKg} ק״ג</span> ·{" "}
-                          <span className="text-amber-800">
-                            {activeRowState.result.step3Logistics.fiveTonTruckRule}
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+                      <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
+                        <Wrench className="size-4 text-[#047857]" />
+                        <span>שלב 4 — יישום ואזהרות</span>
+                      </h4>
+                      <p>{activeRowState.result.step4Application.surfacePrep.join(" -> ")}</p>
+                      {activeRowState.result.step4Application.criticalWarnings.length > 0 && (
+                        <p className="text-rose-800 bg-rose-50 rounded-lg p-2 font-semibold flex items-center gap-1">
+                          <ShieldAlert className="size-3.5 shrink-0" />
+                          <span>
+                            {activeRowState.result.step4Application.criticalWarnings.join(" | ")}
                           </span>
                         </p>
-                      </div>
-
-                      <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
-                        <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
-                          <Wrench className="size-4 text-[#047857]" />
-                          <span>שלב 4 — יישום, אזהרות וחובה_לפני</span>
-                        </h4>
-                        <p>{activeRowState.result.step4Application.surfacePrep.join(" -> ")}</p>
-                        {activeRowState.result.step4Application.criticalWarnings.length > 0 && (
-                          <p className="text-rose-800 bg-rose-50 rounded-lg p-2 font-semibold flex items-center gap-1">
-                            <ShieldAlert className="size-3.5 shrink-0" />
-                            <span>
-                              {activeRowState.result.step4Application.criticalWarnings.join(" | ")}
-                            </span>
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
-                        <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
-                          <Layers className="size-4 text-[#047857]" />
-                          <span>שלב 5 — משלימים מאומתים מתוך מילון_לוגסטי</span>
-                        </h4>
-                        <div className="flex flex-wrap gap-1.5">
-                          {activeRowState.result.step5Complementary.matchedFromCatalog.map((c) => (
-                            <span
-                              key={c.sku}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 font-bold text-[#047857]"
-                            >
-                              {c.formattedTag}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   </div>
-                )}
-              </>
-            ) : isRefreshingCatalog && products.length === 0 ? (
-              <div className="rounded-3xl bg-white border border-slate-200 p-12 text-center space-y-2">
-                <Loader2 className="size-8 animate-spin text-[#f59e0b] mx-auto" />
-                <p className="text-sm font-bold text-slate-700">
-                  טוען נתוני מילון_לוגיסט בזמן אמת...
-                </p>
-              </div>
-            ) : (
-              <div className="rounded-3xl bg-white border border-slate-200 p-12 text-center space-y-2">
-                <Package className="size-10 text-slate-300 mx-auto" />
-                <p className="text-sm font-bold text-slate-600">אין מוצרים להצגה בסינון הנוכחי</p>
-              </div>
-            )}
-          </div>
+
+                  <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 text-xs">
+                    <h4 className="font-black text-[#0f172a] flex items-center gap-1.5">
+                      <Layers className="size-4 text-[#047857]" />
+                      <span>שלב 5 — מוצרי חובה ומשלימים מאומתים מתוך מילון_לוגיסט</span>
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(activeRowState.result.step5Complementary.requiredFromCatalog || []).map(
+                        (r) => (
+                          <button
+                            key={`req-${r.sku}`}
+                            type="button"
+                            onClick={() => inspectRelatedSku(r.sku, activeProduct.sku)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 font-bold text-rose-800 cursor-pointer"
+                          >
+                            חובה: {r.formattedTag}
+                          </button>
+                        ),
+                      )}
+                      {activeRowState.result.step5Complementary.matchedFromCatalog.map((c) => (
+                        <button
+                          key={`comp-${c.sku}`}
+                          type="button"
+                          onClick={() => inspectRelatedSku(c.sku, activeProduct.sku)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 font-bold text-[#047857] cursor-pointer"
+                        >
+                          משלים: {c.formattedTag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : isRefreshingCatalog && products.length === 0 ? (
+            <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center space-y-2">
+              <Loader2 className="size-8 animate-spin text-[#f59e0b] mx-auto" />
+              <p className="text-sm font-bold text-slate-700">
+                טוען נתוני מילון_לוגיסט בזמן אמת...
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white border border-slate-200 p-12 text-center space-y-2">
+              <Package className="size-10 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-slate-600">אין מוצרים להצגה בסינון הנוכחי</p>
+            </div>
+          )}
         </section>
       </main>
+
+      <SmartComplementModal
+        solution={smartComplementModal}
+        onClose={() => setSmartComplementModal(null)}
+        onInspectRelatedSku={inspectRelatedSku}
+        onAdoptRelationship={(rel, asType) => void handleAdoptRelationship(rel, asType)}
+      />
     </div>
   );
 }

@@ -356,7 +356,7 @@ function MonitorsAnywhereAdminStudioPage() {
   const productsWithVideoCount = useMemo(
     () =>
       products.filter((p) =>
-        Boolean(config.productVideoOverrides[normalizeSku(p.sku)] || p.videoUrl),
+        Boolean(config.productVideoOverrides?.[normalizeSku(p.sku)] || p.videoUrl),
       ).length,
     [products, config.productVideoOverrides],
   );
@@ -366,8 +366,8 @@ function MonitorsAnywhereAdminStudioPage() {
     return products
       .filter((p) => {
         const normSku = normalizeSku(p.sku);
-        const hasVid = Boolean(config.productVideoOverrides[normSku] || p.videoUrl);
-        const hasCustomImg = Boolean(config.productImageOverrides[normSku]);
+        const hasVid = Boolean(config.productVideoOverrides?.[normSku] || p.videoUrl);
+        const hasCustomImg = Boolean(config.productImageOverrides?.[normSku]);
         if (videoMapperFilter === "with_video" && !hasVid) return false;
         if (videoMapperFilter === "no_video" && hasVid) return false;
         if (videoMapperFilter === "with_custom_image" && !hasCustomImg) return false;
@@ -519,7 +519,7 @@ function MonitorsAnywhereAdminStudioPage() {
     const normSku = normalizeSku(sku);
     const cleanUrl = url.trim() ? normalizeVideoUrl(url) : "";
     updateConfig((prev) => {
-      const nextMap = { ...prev.productVideoOverrides };
+      const nextMap = { ...(prev.productVideoOverrides || {}) };
       if (!cleanUrl) {
         delete nextMap[normSku];
       } else {
@@ -533,7 +533,7 @@ function MonitorsAnywhereAdminStudioPage() {
     const normSku = normalizeSku(sku);
     const cleanUrl = url.trim() ? normalizeMediaUrl(url) : "";
     updateConfig((prev) => {
-      const nextMap = { ...prev.productImageOverrides };
+      const nextMap = { ...(prev.productImageOverrides || {}) };
       if (!cleanUrl) {
         delete nextMap[normSku];
       } else {
@@ -1391,14 +1391,14 @@ function MonitorsAnywhereAdminStudioPage() {
                   <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
                     {filteredMapperProducts.map((prod) => {
                       const normSku = normalizeSku(prod.sku);
-                      const overrideUrl = config.productVideoOverrides[normSku] || "";
+                      const overrideUrl = config.productVideoOverrides?.[normSku] || "";
                       const effectiveUrl = overrideUrl || prod.videoUrl || "";
                       const draftInput =
                         customSkuVideoInput[normSku] !== undefined
                           ? customSkuVideoInput[normSku]
                           : effectiveUrl;
 
-                      const overrideImgUrl = config.productImageOverrides[normSku] || "";
+                      const overrideImgUrl = config.productImageOverrides?.[normSku] || "";
                       const effectiveImgUrl = overrideImgUrl || prod.image || "";
                       const draftImgInput =
                         customSkuImageInput[normSku] !== undefined

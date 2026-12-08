@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { unauthorizedResponse, verifyAdminRequest } from "@/lib/auth.server";
+import { unauthorizedResponse, verifyAdminRequestAsync } from "@/lib/auth.server";
 import { runFiveStepProductEnrichment } from "@/lib/gemini-enrichment.server";
 import { getLobbyProductsCached } from "@/lib/lobby.server";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
@@ -13,7 +13,7 @@ export const Route = createFileRoute("/api/enrich-product")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        if (!verifyAdminRequest(request)) {
+        if (!(await verifyAdminRequestAsync(request))) {
           return unauthorizedResponse("הרצת מנוע ההעשרה (5 שלבים) מחייבת הזדהות מנהל.");
         }
 

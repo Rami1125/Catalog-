@@ -133,6 +133,143 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidProductEnrichment(data) {
+      return data.keys().hasAll([
+          'sku',
+          'officialName',
+          'manufacturer',
+          'mediaAndDocs',
+          'verificationStatus',
+          'workflowStatus',
+          'notApplicableFields',
+          'weightKg',
+          'enrichedText',
+          'groundingSources',
+          'lastVerifiedAt',
+          'updatedByUid',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sku',
+          'officialName',
+          'manufacturer',
+          'mediaAndDocs',
+          'verificationStatus',
+          'workflowStatus',
+          'notApplicableFields',
+          'weightKg',
+          'enrichedText',
+          'groundingSources',
+          'salesEngine',
+          'lastVerifiedAt',
+          'updatedByUid',
+          'updatedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.officialName is string && data.officialName.size() >= 1 && data.officialName.size() <= 240
+        && data.manufacturer is string && data.manufacturer.size() <= 120
+        && data.mediaAndDocs is map
+        && data.verificationStatus in ['VERIFIED', 'UNVERIFIED', 'NEEDS_REVIEW']
+        && data.workflowStatus in ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED']
+        && data.notApplicableFields is list && data.notApplicableFields.size() <= 12
+        && data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 25000
+        && data.enrichedText is string && data.enrichedText.size() <= 8000
+        && data.groundingSources is list && data.groundingSources.size() <= 12
+        && (!('salesEngine' in data) || data.salesEngine is map)
+        && data.lastVerifiedAt is string && data.lastVerifiedAt.size() <= 64
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
+        && data.updatedByEmail is string && data.updatedByEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductRelationship(data) {
+      return data.keys().hasAll([
+          'base_sku',
+          'related_sku',
+          'related_name',
+          'relationship_type',
+          'relationship_reason',
+          'application_condition',
+          'manufacturer_source',
+          'technical_document_source',
+          'confidence_score',
+          'verification_status',
+          'last_verified_at',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'base_sku',
+          'related_sku',
+          'related_name',
+          'relationship_type',
+          'relationship_reason',
+          'application_condition',
+          'manufacturer_source',
+          'technical_document_source',
+          'confidence_score',
+          'verification_status',
+          'last_verified_at',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.base_sku is string && data.base_sku.size() >= 1 && data.base_sku.size() <= 64
+        && data.related_sku is string && data.related_sku.size() >= 1 && data.related_sku.size() <= 64
+        && data.related_name is string && data.related_name.size() >= 1 && data.related_name.size() <= 240
+        && data.relationship_type in ['BASE', 'REQUIRED', 'COMPLEMENTARY']
+        && data.relationship_reason is string && data.relationship_reason.size() <= 400
+        && data.application_condition is string && data.application_condition.size() <= 400
+        && data.manufacturer_source is string && data.manufacturer_source.size() <= 200
+        && data.technical_document_source is string && data.technical_document_source.size() <= 1000
+        && data.confidence_score is number && data.confidence_score >= 0 && data.confidence_score <= 100
+        && data.verification_status in ['VERIFIED', 'UNVERIFIED', 'NEEDS_REVIEW']
+        && data.last_verified_at is string && data.last_verified_at.size() <= 64
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEnrichmentHistory(data) {
+      return data.keys().hasAll([
+          'sku',
+          'action',
+          'actorUid',
+          'actorEmail',
+          'actorName',
+          'note',
+          'previousSnapshot',
+          'newSnapshot',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'sku',
+          'action',
+          'actorUid',
+          'actorEmail',
+          'actorName',
+          'note',
+          'previousSnapshot',
+          'newSnapshot',
+          'createdAt'
+        ])
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.action in ['save', 'approve', 'reject', 'rollback']
+        && data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() <= 160
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.note is string && data.note.size() <= 400
+        && data.previousSnapshot is map
+        && data.newSnapshot is map
+        && data.createdAt is timestamp;
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isAdmin() || (isSignedIn() && request.auth.uid == adminUid));
       allow list: if isAdmin();
@@ -197,6 +334,49 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(mediaId);
+    }
+
+    match /product_enrichment/{sku} {
+      allow get: if isValidId(sku) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(sku)
+        && isValidProductEnrichment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(sku)
+        && isValidProductEnrichment(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /product_relationships/{relId} {
+      allow get: if isValidId(relId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(relId)
+        && isValidProductRelationship(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(relId)
+        && isValidProductRelationship(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(relId);
+    }
+
+    match /enrichment_history/{historyId} {
+      allow get: if isValidId(historyId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(historyId)
+        && isValidEnrichmentHistory(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

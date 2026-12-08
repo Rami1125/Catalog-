@@ -212,15 +212,21 @@ export function mergeSignageStudioConfig(
     ...incoming,
     productOfTheMonth: {
       ...DEFAULT_SIGNAGE_STUDIO_CONFIG.productOfTheMonth,
-      ...(incoming.productOfTheMonth || {}),
+      ...(incoming.productOfTheMonth && typeof incoming.productOfTheMonth === "object"
+        ? incoming.productOfTheMonth
+        : {}),
     },
     promoCards: Array.isArray(incoming.promoCards) ? incoming.promoCards : [],
     productVideoOverrides:
-      incoming.productVideoOverrides && typeof incoming.productVideoOverrides === "object"
+      incoming.productVideoOverrides &&
+      typeof incoming.productVideoOverrides === "object" &&
+      !Array.isArray(incoming.productVideoOverrides)
         ? incoming.productVideoOverrides
         : {},
     productImageOverrides:
-      incoming.productImageOverrides && typeof incoming.productImageOverrides === "object"
+      incoming.productImageOverrides &&
+      typeof incoming.productImageOverrides === "object" &&
+      !Array.isArray(incoming.productImageOverrides)
         ? incoming.productImageOverrides
         : {},
     videos:

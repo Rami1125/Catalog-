@@ -92,6 +92,119 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ProductEnrichment": {
+      "title": "ProductEnrichment",
+      "description": "Verified product knowledge, workflow approval status, media/doc URLs, and sales engine state keyed by SKU.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 64 },
+        "officialName": { "type": "string", "maxLength": 240 },
+        "manufacturer": { "type": "string", "maxLength": 120 },
+        "mediaAndDocs": { "type": "object" },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["VERIFIED", "UNVERIFIED", "NEEDS_REVIEW"]
+        },
+        "workflowStatus": {
+          "type": "string",
+          "enum": ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"]
+        },
+        "notApplicableFields": { "type": "array" },
+        "weightKg": { "type": "number" },
+        "enrichedText": { "type": "string", "maxLength": 8000 },
+        "groundingSources": { "type": "array" },
+        "salesEngine": { "type": "object" },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sku",
+        "officialName",
+        "manufacturer",
+        "mediaAndDocs",
+        "verificationStatus",
+        "workflowStatus",
+        "notApplicableFields",
+        "weightKg",
+        "enrichedText",
+        "groundingSources",
+        "lastVerifiedAt",
+        "updatedByUid",
+        "updatedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductRelationship": {
+      "title": "ProductRelationship",
+      "description": "Verified product relationship mapping (REQUIRED / COMPLEMENTARY / BASE) between existing מילון_לוגיסט SKUs.",
+      "type": "object",
+      "properties": {
+        "base_sku": { "type": "string", "maxLength": 64 },
+        "related_sku": { "type": "string", "maxLength": 64 },
+        "related_name": { "type": "string", "maxLength": 240 },
+        "relationship_type": { "type": "string", "enum": ["BASE", "REQUIRED", "COMPLEMENTARY"] },
+        "relationship_reason": { "type": "string", "maxLength": 400 },
+        "application_condition": { "type": "string", "maxLength": 400 },
+        "manufacturer_source": { "type": "string", "maxLength": 200 },
+        "technical_document_source": { "type": "string", "maxLength": 1000 },
+        "confidence_score": { "type": "number" },
+        "verification_status": {
+          "type": "string",
+          "enum": ["VERIFIED", "UNVERIFIED", "NEEDS_REVIEW"]
+        },
+        "last_verified_at": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "base_sku",
+        "related_sku",
+        "related_name",
+        "relationship_type",
+        "relationship_reason",
+        "application_condition",
+        "manufacturer_source",
+        "technical_document_source",
+        "confidence_score",
+        "verification_status",
+        "last_verified_at",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EnrichmentHistory": {
+      "title": "EnrichmentHistory",
+      "description": "Immutable change & rollback audit entry for product enrichment approvals and restorations.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "enum": ["save", "approve", "reject", "rollback"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 400 },
+        "previousSnapshot": { "type": "object" },
+        "newSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sku",
+        "action",
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "note",
+        "previousSnapshot",
+        "newSnapshot",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -106,6 +219,18 @@
     "/signage_media/{mediaId}": {
       "schema": { "$ref": "#/entities/SignageMedia" },
       "description": "Google Drive uploaded signage videos and product images registry."
+    },
+    "/product_enrichment/{sku}": {
+      "schema": { "$ref": "#/entities/ProductEnrichment" },
+      "description": "Per-SKU product knowledge enrichment state, source verification, and approval workflow."
+    },
+    "/product_relationships/{relId}": {
+      "schema": { "$ref": "#/entities/ProductRelationship" },
+      "description": "Verified base-to-required/complementary SKU relationships scoped to מילון_לוגיסט."
+    },
+    "/enrichment_history/{historyId}": {
+      "schema": { "$ref": "#/entities/EnrichmentHistory" },
+      "description": "Immutable audit trail supporting diff inspection and previous-version rollback."
     }
   }
 }

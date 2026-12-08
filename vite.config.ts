@@ -10,6 +10,9 @@ export default defineConfig({
     server: {
       allowedHosts: true,
     },
+    optimizeDeps: {
+      include: ["firebase/app", "firebase/auth", "firebase/firestore", "lucide-react", "sonner"],
+    },
     plugins: [
       {
         name: "ensure-production-build-jsx",

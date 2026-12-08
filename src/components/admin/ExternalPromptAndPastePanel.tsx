@@ -21,10 +21,11 @@ import {
   type CategoryMetricsSummary,
   type GapType,
   type ParsedExternalItem,
+  type SmartEnrichmentFilter,
 } from "@/lib/enrichment-metrics";
 import type { Product } from "@/lib/sku";
 
-export type PanelGapFilter = "all" | GapType | "ready_to_save";
+export type PanelGapFilter = SmartEnrichmentFilter;
 
 interface CommandBlockState {
   id: string;
@@ -55,6 +56,9 @@ interface ExternalPromptAndPastePanelProps {
     complementarySkus: string[];
     imageUrl: string;
     videoUrl: string;
+    manufacturer?: string;
+    technicalSheetUrl?: string;
+    installationGuideUrl?: string;
   }) => Promise<boolean>;
 }
 
@@ -105,7 +109,20 @@ export function ExternalPromptAndPastePanel({
   const [savingItemKey, setSavingItemKey] = useState<string | null>(null);
 
   const focusedGap: GapType | "all" =
-    activeGapFilter !== "all" && activeGapFilter !== "ready_to_save" ? activeGapFilter : "all";
+    activeGapFilter === "weight" ||
+    activeGapFilter === "application" ||
+    activeGapFilter === "slang" ||
+    activeGapFilter === "image" ||
+    activeGapFilter === "video" ||
+    activeGapFilter === "spec"
+      ? activeGapFilter
+      : activeGapFilter === "no_spec"
+        ? "spec"
+        : activeGapFilter === "no_image"
+          ? "image"
+          : activeGapFilter === "no_video"
+            ? "video"
+            : "all";
 
   const liveTargets = useMemo(() => {
     if (selectedProducts.length > 0) {
@@ -227,6 +244,9 @@ export function ExternalPromptAndPastePanel({
         complementarySkus: item.verifiedComplementary.map((v) => v.sku),
         imageUrl: item.imageUrl,
         videoUrl: item.videoUrl,
+        ...(item.manufacturer ? { manufacturer: item.manufacturer } : {}),
+        ...(item.technicalSheetUrl ? { technicalSheetUrl: item.technicalSheetUrl } : {}),
+        ...(item.installationGuideUrl ? { installationGuideUrl: item.installationGuideUrl } : {}),
       });
       if (ok) {
         savedCount++;
@@ -344,6 +364,13 @@ export function ExternalPromptAndPastePanel({
                         complementarySkus: item.verifiedComplementary.map((v) => v.sku),
                         imageUrl: item.imageUrl,
                         videoUrl: item.videoUrl,
+                        ...(item.manufacturer ? { manufacturer: item.manufacturer } : {}),
+                        ...(item.technicalSheetUrl
+                          ? { technicalSheetUrl: item.technicalSheetUrl }
+                          : {}),
+                        ...(item.installationGuideUrl
+                          ? { installationGuideUrl: item.installationGuideUrl }
+                          : {}),
                       });
                       setSavingItemKey(null);
                       if (ok) markSaved(item.sku);

@@ -22,6 +22,9 @@ interface SheetSyncPayload {
   complementarySkus?: string[];
   imageUrl?: string;
   videoUrl?: string;
+  manufacturerUrl?: string;
+  technicalSheetUrl?: string;
+  verificationStatus?: string;
   order?: {
     id?: string;
     sku: string;
@@ -62,6 +65,15 @@ export const Route = createFileRoute("/api/sheets-sync")({
           const { getLobbyProductsCached } = await import("@/lib/lobby.server");
           const { products, media, source } = await getLobbyProductsCached();
 
+          const digestInput = products
+            .map((p) => `${p.sku}:${p.unitWeightKg ?? 0}:${(p.techSpec || "").length}`)
+            .join("|");
+          let hash = 2166136261;
+          for (let i = 0; i < digestInput.length; i++) {
+            hash ^= digestInput.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+          }
+
           return Response.json({
             status: "connected",
             webhookUrl,
@@ -69,6 +81,7 @@ export const Route = createFileRoute("/api/sheets-sync")({
             timestamp: new Date().toISOString(),
             catalogCount: products.length,
             mediaCount: media.length,
+            catalogChecksum: (hash >>> 0).toString(16),
             sheets: ["מילון_לוגיסט", "מאגר_מדיה"],
           });
         } catch (err) {
@@ -171,6 +184,8 @@ export const Route = createFileRoute("/api/sheets-sync")({
 
             const imageUrl = sanitizeMedia(body.imageUrl);
             const videoUrl = sanitizeMedia(body.videoUrl);
+            const manufacturerUrl = sanitizeMedia(body.manufacturerUrl);
+            const technicalSheetUrl = sanitizeMedia(body.technicalSheetUrl);
 
             if (!cleanSku || !enrichedText) {
               return Response.json(
@@ -190,6 +205,11 @@ export const Route = createFileRoute("/api/sheets-sync")({
               complementarySkus,
               ...(imageUrl ? { imageUrl } : {}),
               ...(videoUrl ? { videoUrl } : {}),
+              ...(manufacturerUrl ? { manufacturerUrl } : {}),
+              ...(technicalSheetUrl ? { technicalSheetUrl } : {}),
+              ...(typeof body.verificationStatus === "string" && body.verificationStatus
+                ? { verificationStatus: body.verificationStatus.slice(0, 32) }
+                : {}),
               updatedBy,
             };
 
