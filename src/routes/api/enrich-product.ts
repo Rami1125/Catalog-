@@ -1,13 +1,38 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { unauthorizedResponse, verifyAdminRequestAsync } from "@/lib/auth.server";
-import { runFiveStepProductEnrichment } from "@/lib/gemini-enrichment.server";
+import {
+  runFiveStepProductEnrichment,
+  runTargetedFieldSearch,
+} from "@/lib/gemini-enrichment.server";
 import { getLobbyProductsCached } from "@/lib/lobby.server";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit.server";
 import { findProduct, normalizeSku } from "@/lib/sku";
+import type { TargetedSearchFieldKey } from "@/types/enrichment";
 
 interface EnrichRequestBody {
   sku?: unknown;
+  targetField?: unknown;
 }
+
+const VALID_TARGET_FIELDS = new Set<string>([
+  "full_product_name",
+  "internal_sku",
+  "logistic_category",
+  "unit_of_measure",
+  "unit_weight_logistics",
+  "commercial_alt_name",
+  "manufacturer",
+  "official_product_page",
+  "technical_sheet_pdf",
+  "israeli_standard",
+  "coverage_and_mix",
+  "application_guide",
+  "safety_and_limits",
+  "product_relationships",
+  "product_image",
+  "instructional_video",
+  "all_missing",
+]);
 
 export const Route = createFileRoute("/api/enrich-product")({
   server: {
@@ -31,6 +56,11 @@ export const Route = createFileRoute("/api/enrich-product")({
           );
         }
 
+        const rawTargetField = typeof body.targetField === "string" ? body.targetField.trim() : "";
+        const targetField = VALID_TARGET_FIELDS.has(rawTargetField)
+          ? (rawTargetField as TargetedSearchFieldKey)
+          : undefined;
+
         try {
           const { products, source } = await getLobbyProductsCached();
           const product = findProduct(products, targetSku);
@@ -39,10 +69,23 @@ export const Route = createFileRoute("/api/enrich-product")({
             return Response.json(
               {
                 success: false,
-                error: `מק״ט ${targetSku} לא נמצא בגליון מילון_לוגסטי.`,
+                error: `מק״ט ${targetSku} לא נמצא בגליון מילון_לוגיסט.`,
               },
               { status: 404 },
             );
+          }
+
+          if (targetField && targetField !== "all_missing") {
+            const targetedResult = await runTargetedFieldSearch({
+              product,
+              catalog: products,
+              targetField,
+            });
+            return Response.json({
+              success: true,
+              catalogSource: source,
+              targetedResult,
+            });
           }
 
           const enrichment = await runFiveStepProductEnrichment({

@@ -116,23 +116,38 @@ export function subscribeEnrichmentWorkspace(params: {
         const data = d.data() as Record<string, unknown>;
         const sku = normalizeSku(data["sku"] || d.id);
         if (!sku) continue;
+        const rawMediaAndDocs = (data["mediaAndDocs"] as ProductMediaAndDocs) || {
+          imageUrl: "",
+          videoUrl: "",
+          technicalSheetUrl: "",
+          installationGuideUrl: "",
+          sourceDomain: "",
+          verifiedAt: "",
+        };
         next[sku] = {
           sku,
           officialName: String(data["officialName"] || ""),
           manufacturer: String(data["manufacturer"] || ""),
-          mediaAndDocs: (data["mediaAndDocs"] as ProductMediaAndDocs) || {
-            imageUrl: "",
-            videoUrl: "",
-            technicalSheetUrl: "",
-            installationGuideUrl: "",
-            sourceDomain: "",
-            verifiedAt: "",
-          },
+          ...(rawMediaAndDocs.commercialAltName
+            ? { commercialAltName: String(rawMediaAndDocs.commercialAltName) }
+            : {}),
+          ...(rawMediaAndDocs.officialProductPageUrl
+            ? { officialProductPageUrl: String(rawMediaAndDocs.officialProductPageUrl) }
+            : {}),
+          mediaAndDocs: rawMediaAndDocs,
           verificationStatus: (data["verificationStatus"] as VerificationStatus) || "UNVERIFIED",
           workflowStatus: (data["workflowStatus"] as EnrichmentWorkflowStatus) || "DRAFT",
           notApplicableFields: Array.isArray(data["notApplicableFields"])
             ? (data["notApplicableFields"] as EnrichmentScoreComponentKey[])
             : [],
+          ...(rawMediaAndDocs.notApplicableJustifications
+            ? {
+                notApplicableJustifications: rawMediaAndDocs.notApplicableJustifications,
+              }
+            : {}),
+          ...(rawMediaAndDocs.fieldAuditRecords
+            ? { fieldAuditRecords: rawMediaAndDocs.fieldAuditRecords }
+            : {}),
           weightKg: Number(data["weightKg"]) || 0,
           enrichedText: String(data["enrichedText"] || ""),
           groundingSources: Array.isArray(data["groundingSources"])
@@ -329,6 +344,38 @@ export async function saveProductEnrichmentToCloud(params: {
           installationGuideUrl: safeDoc.mediaAndDocs.installationGuideUrl.slice(0, 1000),
           sourceDomain: safeDoc.mediaAndDocs.sourceDomain.slice(0, 160),
           verifiedAt: safeDoc.mediaAndDocs.verifiedAt.slice(0, 64),
+          ...(safeDoc.officialProductPageUrl || safeDoc.mediaAndDocs.officialProductPageUrl
+            ? {
+                officialProductPageUrl: (
+                  safeDoc.officialProductPageUrl ||
+                  safeDoc.mediaAndDocs.officialProductPageUrl ||
+                  ""
+                ).slice(0, 1000),
+              }
+            : {}),
+          ...(safeDoc.commercialAltName || safeDoc.mediaAndDocs.commercialAltName
+            ? {
+                commercialAltName: (
+                  safeDoc.commercialAltName ||
+                  safeDoc.mediaAndDocs.commercialAltName ||
+                  ""
+                ).slice(0, 200),
+              }
+            : {}),
+          ...(safeDoc.notApplicableJustifications ||
+          safeDoc.mediaAndDocs.notApplicableJustifications
+            ? {
+                notApplicableJustifications:
+                  safeDoc.notApplicableJustifications ||
+                  safeDoc.mediaAndDocs.notApplicableJustifications,
+              }
+            : {}),
+          ...(safeDoc.fieldAuditRecords || safeDoc.mediaAndDocs.fieldAuditRecords
+            ? {
+                fieldAuditRecords:
+                  safeDoc.fieldAuditRecords || safeDoc.mediaAndDocs.fieldAuditRecords,
+              }
+            : {}),
         },
         verificationStatus: safeDoc.verificationStatus,
         workflowStatus: safeDoc.workflowStatus,

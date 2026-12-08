@@ -253,8 +253,11 @@ export function EnrichmentProductTable({
                       />
                     </div>
                     <p className="text-[10px] text-slate-500 tabular-nums leading-tight">
-                      שלמות {m?.completenessScore ?? 0}% · מקור {m?.sourceVerificationScore ?? 0}% ·
-                      קשר {m?.productRelationshipScore ?? 0}%
+                      מילון {m?.CATALOG_COMPLETENESS ?? 0}% · יצרן{" "}
+                      <strong className="text-[#0f172a]">
+                        {m?.MANUFACTURER_VERIFICATION ?? 0}%
+                      </strong>{" "}
+                      ({m?.verifiedFieldsCount ?? 0}/{m?.totalAuditFields ?? 16})
                     </p>
                   </td>
 
@@ -503,8 +506,9 @@ export function EnrichmentProductTable({
               ) : null}
 
               <div className="flex items-center justify-between text-[11px] text-slate-500">
-                <span>
-                  {m?.verificationStatus === "VERIFIED" ? "מאומת" : "UNVERIFIED"} · תמונה:{" "}
+                <span className="tabular-nums">
+                  מילון {m?.CATALOG_COMPLETENESS ?? 0}% · יצרן {m?.MANUFACTURER_VERIFICATION ?? 0}%
+                  ({m?.verifiedFieldsCount ?? 0}/16) · תמונה:{" "}
                   {m?.mediaVerification.image.status || "MISSING"} · וידאו:{" "}
                   {m?.mediaVerification.video.status || "MISSING"}
                 </span>

@@ -9,6 +9,34 @@ export type EnrichmentWorkflowStatus = "DRAFT" | "PENDING_APPROVAL" | "APPROVED"
 
 export type FieldRelevanceStatus = "APPLICABLE" | "NOT_APPLICABLE";
 
+export type AuditSourceType =
+  | "catalog_erp"
+  | "official_manufacturer"
+  | "distributor_site"
+  | "search_result"
+  | "unverified_text"
+  | "none";
+
+export type CanonicalAuditFieldKey =
+  | "full_product_name"
+  | "internal_sku"
+  | "logistic_category"
+  | "unit_of_measure"
+  | "unit_weight_logistics"
+  | "commercial_alt_name"
+  | "manufacturer"
+  | "official_product_page"
+  | "technical_sheet_pdf"
+  | "israeli_standard"
+  | "coverage_and_mix"
+  | "application_guide"
+  | "safety_and_limits"
+  | "product_relationships"
+  | "product_image"
+  | "instructional_video";
+
+export type TargetedSearchFieldKey = CanonicalAuditFieldKey | "all_missing";
+
 export type EnrichmentScoreComponentKey =
   | "identity"
   | "weight_unit"
@@ -19,6 +47,22 @@ export type EnrichmentScoreComponentKey =
   | "sources_verification"
   | "media"
   | "sales_slang";
+
+export interface CanonicalFieldAuditRecord {
+  key: CanonicalAuditFieldKey;
+  label: string;
+  group: "catalog" | "manufacturer" | "technical" | "relationships" | "media";
+  value: string;
+  possibleCandidate?: string;
+  status: FieldAuditStatus;
+  source: string;
+  sourceUrl?: string;
+  sourceType: AuditSourceType;
+  checkedAt: string;
+  justification?: string;
+  reason: string;
+  searchable: boolean;
+}
 
 export interface FiveTonLogisticsResult {
   isValidWeight: boolean;
@@ -67,6 +111,11 @@ export interface FieldStatusRecord {
   status: FieldAuditStatus;
   label: string;
   reason: string;
+  source?: string;
+  sourceUrl?: string;
+  sourceType?: AuditSourceType;
+  checkedAt?: string;
+  justification?: string;
 }
 
 export interface EnrichmentStep1Identity {
@@ -143,6 +192,10 @@ export interface ProductMediaAndDocs {
   installationGuideUrl: string;
   sourceDomain: string;
   verifiedAt: string;
+  officialProductPageUrl?: string;
+  commercialAltName?: string;
+  notApplicableJustifications?: Record<string, string>;
+  fieldAuditRecords?: Record<string, Partial<CanonicalFieldAuditRecord>>;
 }
 
 export interface SalesEngineLayer {
@@ -181,15 +234,21 @@ export interface WeightedScoreComponent {
   applicable: boolean;
   status?: FieldAuditStatus;
   reason: string;
+  justification?: string;
 }
 
 export interface WeightedKnowledgeBreakdown {
-  completenessScore: number; // 0-100: how filled out applicable fields are
+  CATALOG_COMPLETENESS: number; // 0-100: Google Sheets מילון_לוגיסט fill rate
+  MANUFACTURER_VERIFICATION: number; // 0-100: verified official manufacturer fields / 16
+  FINAL_KNOWLEDGE_SCORE: number; // 0-100: weighted score never inflated by unverified catalog text
+  verifiedFieldsCount: number;
+  totalAuditFields: number;
+  completenessScore: number; // 0-100: alias for CATALOG_COMPLETENESS
   sourceReliabilityScore: number; // 0-100: quality & verification of official sources
   sourceVerificationScore: number; // 0-100: alias for official source verification score
   relationshipMatchScore: number; // 0-100: catalog-verified required/complementary accuracy
   productRelationshipScore: number; // 0-100: alias for catalog-verified relationship score
-  totalScore: number; // 0-100 weighted across 9 pillars; 100 only if all applicable are complete & verified
+  totalScore: number; // 0-100 weighted total
   finalKnowledgeScore: number; // 0-100 explicit final score
   allApplicableVerified: boolean;
   components: WeightedScoreComponent[];
@@ -215,6 +274,7 @@ export interface EnrichmentSnapshot {
   verificationStatus: VerificationStatus;
   workflowStatus: EnrichmentWorkflowStatus;
   notApplicableFields: EnrichmentScoreComponentKey[];
+  notApplicableJustifications?: Record<string, string>;
   complementarySkus: string[];
   relationships: ProductRelationship[];
   salesEngine?: SalesEngineLayer;
@@ -237,10 +297,14 @@ export interface ProductCloudEnrichmentDoc {
   sku: string;
   officialName: string;
   manufacturer: string;
+  commercialAltName?: string;
+  officialProductPageUrl?: string;
   mediaAndDocs: ProductMediaAndDocs;
   verificationStatus: VerificationStatus;
   workflowStatus: EnrichmentWorkflowStatus;
   notApplicableFields: EnrichmentScoreComponentKey[];
+  notApplicableJustifications?: Record<string, string>;
+  fieldAuditRecords?: Record<string, Partial<CanonicalFieldAuditRecord>>;
   weightKg: number;
   enrichedText: string;
   groundingSources: GroundingSource[];
@@ -252,9 +316,34 @@ export interface ProductCloudEnrichmentDoc {
   pendingProposal?: EnrichmentSnapshot;
 }
 
+export interface TargetedFieldSearchResult {
+  sku: string;
+  targetField: TargetedSearchFieldKey;
+  searchedQueries: string[];
+  foundValue: string;
+  possibleManufacturer?: string;
+  commercialAltName?: string;
+  officialProductPageUrl?: string;
+  technicalSheetPdfUrl?: string;
+  installationGuideUrl?: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  israeliStandard?: string;
+  source: string;
+  sourceUrl: string;
+  sourceType: AuditSourceType;
+  status: FieldAuditStatus;
+  checkedAt: string;
+  reason: string;
+  groundingSources: GroundingSource[];
+  modelUsed: string;
+}
+
 export interface ProductFiveStepEnrichment {
   sku: string;
   officialName: string;
+  commercialAltName?: string;
+  officialProductPageUrl?: string;
   step1Identity: EnrichmentStep1Identity;
   step2Technical: EnrichmentStep2Technical;
   step3Logistics: EnrichmentStep3Logistics;

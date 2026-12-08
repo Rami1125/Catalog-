@@ -180,11 +180,16 @@ function buildPriceFreeProduct(params: {
     name: params.name,
     category: params.category || "כללי",
     unitLabel: params.unitLabel || "יחידה",
-    brand: "ח. סבן",
+    supplier: "ח. סבן",
     slangKeywords: params.slangKeywords,
     techSpec: params.techSpec,
     ...(params.manufacturerUrl
-      ? { manufacturerUrl: params.manufacturerUrl, tdsUrl: params.manufacturerUrl }
+      ? {
+          manufacturerUrl: params.manufacturerUrl,
+          ...(/\.pdf(\?|$)/i.test(params.manufacturerUrl)
+            ? { tdsUrl: params.manufacturerUrl }
+            : {}),
+        }
       : {}),
     deposit: params.deposit,
     ...(params.deposit !== "ללא" ? { palletDeposit: params.deposit } : {}),
@@ -493,7 +498,8 @@ function buildFallbackCatalog(media: MediaRepoItem[]): Product[] {
       name: p.name,
       category: String(p.category || "כללי"),
       unitLabel: p.unitLabel,
-      brand: p.brand || "ח. סבן",
+      supplier: "ח. סבן",
+      ...(p.brand && p.brand !== "ח. סבן" ? { brand: p.brand } : {}),
       ...(p.description ? { description: p.description } : {}),
       ...(p.warehouseLocation ? { warehouseLocation: p.warehouseLocation } : {}),
       ...(p.preferredWarehouse ? { preferredWarehouse: String(p.preferredWarehouse) } : {}),

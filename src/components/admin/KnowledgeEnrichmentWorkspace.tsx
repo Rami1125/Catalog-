@@ -65,6 +65,8 @@ import {
 } from "@/lib/product-relationships";
 import { normalizeSku, skusMatch, type Product } from "@/lib/sku";
 import type {
+  CanonicalAuditFieldKey,
+  CanonicalFieldAuditRecord,
   EnrichmentHistoryEntry,
   EnrichmentScoreComponentKey,
   EnrichmentSnapshot,
@@ -73,6 +75,8 @@ import type {
   ProductFiveStepEnrichment,
   ProductRelationship,
   RelationshipType,
+  TargetedFieldSearchResult,
+  TargetedSearchFieldKey,
 } from "@/types/enrichment";
 
 interface KnowledgeEnrichmentWorkspaceProps {
@@ -163,6 +167,7 @@ export function KnowledgeEnrichmentWorkspace({
   const inspectorRef = useRef<HTMLDivElement | null>(null);
   const [savingAll, setSavingAll] = useState<boolean>(false);
   const [copiedCategoryName, setCopiedCategoryName] = useState<string | null>(null);
+  const [searchingFieldKey, setSearchingFieldKey] = useState<string | null>(null);
 
   // Restore saved filters & working position cleanly
   useEffect(() => {
@@ -668,6 +673,8 @@ export function KnowledgeEnrichmentWorkspace({
       imageUrl: string;
       videoUrl: string;
       manufacturer?: string;
+      commercialAltName?: string;
+      officialProductPageUrl?: string;
       technicalSheetUrl?: string;
       installationGuideUrl?: string;
       workflowStatus?: EnrichmentWorkflowStatus;
@@ -701,21 +708,33 @@ export function KnowledgeEnrichmentWorkspace({
 
       const targetWorkflow: EnrichmentWorkflowStatus = payload.workflowStatus || "APPROVED";
       const sourceUrl =
-        payload.technicalSheetUrl?.trim() ||
-        existingDoc?.mediaAndDocs.technicalSheetUrl ||
-        prod?.manufacturerUrl ||
+        payload.technicalSheetUrl?.trim() || existingDoc?.mediaAndDocs.technicalSheetUrl || "";
+      const officialPageUrl =
+        payload.officialProductPageUrl?.trim() ||
+        existingDoc?.officialProductPageUrl ||
+        existingDoc?.mediaAndDocs?.officialProductPageUrl ||
         "";
+      const commercialAltName =
+        payload.commercialAltName?.trim() ||
+        existingDoc?.commercialAltName ||
+        existingDoc?.mediaAndDocs?.commercialAltName ||
+        "";
+      const checkUrl = officialPageUrl || sourceUrl;
+      const cleanMfg = (payload.manufacturer ?? existingDoc?.manufacturer ?? "").trim();
       const officialCheck = isOfficialManufacturerSource(
-        sourceUrl,
-        `${payload.manufacturer || ""} ${prod?.name || ""}`,
+        checkUrl,
+        `${cleanMfg} ${commercialAltName} ${prod?.name || ""}`,
       );
-      const hasVerifiedUrl = officialCheck.isOfficial;
+      const hasVerifiedUrl =
+        officialCheck.isOfficial && Boolean(cleanMfg) && !/סבן|saban/i.test(cleanMfg);
       const nowIso = new Date().toISOString();
 
       const nextDoc: ProductCloudEnrichmentDoc = {
         sku: normSku,
         officialName: prod?.name || `מק״ט ${normSku}`,
-        manufacturer: payload.manufacturer ?? existingDoc?.manufacturer ?? prod?.brand ?? "",
+        manufacturer: cleanMfg,
+        ...(commercialAltName ? { commercialAltName } : {}),
+        ...(officialPageUrl ? { officialProductPageUrl: officialPageUrl } : {}),
         mediaAndDocs: {
           imageUrl: payload.imageUrl.trim(),
           videoUrl: payload.videoUrl.trim(),
@@ -724,12 +743,32 @@ export function KnowledgeEnrichmentWorkspace({
             payload.installationGuideUrl?.trim() ||
             existingDoc?.mediaAndDocs.installationGuideUrl ||
             "",
-          sourceDomain: officialCheck.domain || extractDomainFromUrl(sourceUrl),
+          sourceDomain: officialCheck.domain || extractDomainFromUrl(checkUrl),
           verifiedAt: hasVerifiedUrl ? nowIso : existingDoc?.mediaAndDocs.verifiedAt || "",
+          ...(officialPageUrl ? { officialProductPageUrl: officialPageUrl } : {}),
+          ...(commercialAltName ? { commercialAltName } : {}),
+          ...(existingDoc?.notApplicableJustifications
+            ? { notApplicableJustifications: existingDoc.notApplicableJustifications }
+            : existingDoc?.mediaAndDocs?.notApplicableJustifications
+              ? {
+                  notApplicableJustifications: existingDoc.mediaAndDocs.notApplicableJustifications,
+                }
+              : {}),
+          ...(existingDoc?.fieldAuditRecords
+            ? { fieldAuditRecords: existingDoc.fieldAuditRecords }
+            : existingDoc?.mediaAndDocs?.fieldAuditRecords
+              ? { fieldAuditRecords: existingDoc.mediaAndDocs.fieldAuditRecords }
+              : {}),
         },
         verificationStatus: hasVerifiedUrl ? "VERIFIED" : "UNVERIFIED",
         workflowStatus: targetWorkflow,
         notApplicableFields: existingDoc?.notApplicableFields || [],
+        ...(existingDoc?.notApplicableJustifications
+          ? { notApplicableJustifications: existingDoc.notApplicableJustifications }
+          : {}),
+        ...(existingDoc?.fieldAuditRecords
+          ? { fieldAuditRecords: existingDoc.fieldAuditRecords }
+          : {}),
         weightKg: payload.weightKg,
         enrichedText: cleanText,
         groundingSources: existingDoc?.groundingSources || [],
@@ -972,6 +1011,12 @@ export function KnowledgeEnrichmentWorkspace({
             sku: normSku,
             officialName: currentProd.name,
             manufacturer: enrichment.step1Identity.manufacturer,
+            ...(enrichment.commercialAltName
+              ? { commercialAltName: enrichment.commercialAltName }
+              : {}),
+            ...(enrichment.officialProductPageUrl
+              ? { officialProductPageUrl: enrichment.officialProductPageUrl }
+              : {}),
             mediaAndDocs: enrichment.mediaAndDocs || {
               imageUrl: currentProd.image || "",
               videoUrl: currentProd.videoUrl || "",
@@ -983,6 +1028,14 @@ export function KnowledgeEnrichmentWorkspace({
             verificationStatus: enrichment.verificationStatus || "UNVERIFIED",
             workflowStatus: "PENDING_APPROVAL",
             notApplicableFields: existingDoc?.notApplicableFields || [],
+            ...(existingDoc?.notApplicableJustifications
+              ? { notApplicableJustifications: existingDoc.notApplicableJustifications }
+              : {}),
+            ...(enrichment.mediaAndDocs?.fieldAuditRecords
+              ? { fieldAuditRecords: enrichment.mediaAndDocs.fieldAuditRecords }
+              : existingDoc?.fieldAuditRecords
+                ? { fieldAuditRecords: existingDoc.fieldAuditRecords }
+                : {}),
             weightKg: enrichment.weightKg,
             enrichedText: enrichment.enrichedText,
             groundingSources: enrichment.groundingSources,
@@ -1022,36 +1075,265 @@ export function KnowledgeEnrichmentWorkspace({
     [products, cloudDocsBySku, firebaseUser, buildSnapshotForProduct, updatedBy],
   );
 
+  const findMissingSourceForField = useCallback(
+    async (sku: string, targetField: TargetedSearchFieldKey) => {
+      if (targetField === "all_missing") {
+        setSearchingFieldKey(`${sku}:all_missing`);
+        try {
+          const res = await enrichSingleSku(sku);
+          if (res.ok) {
+            toast.success(`הושלם חיפוש מקורות עבור מק״ט ${sku}`);
+          }
+        } finally {
+          setSearchingFieldKey(null);
+        }
+        return;
+      }
+
+      const prod = products.find((p) => skusMatch(p.sku, sku));
+      if (!prod) return;
+      const normSku = normalizeSku(sku);
+      setSearchingFieldKey(`${sku}:${targetField}`);
+
+      try {
+        const idToken = await getCurrentFirebaseIdToken();
+        const res = await fetch("/api/enrich-product", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
+          credentials: "include",
+          body: JSON.stringify({ sku, targetField }),
+        });
+        const data = (await res.json()) as {
+          success?: boolean;
+          error?: string;
+          targetedResult?: TargetedFieldSearchResult;
+        };
+        if (!res.ok || !data.success || !data.targetedResult) {
+          toast.error(data.error || "שגיאה בחיפוש מקור חסר");
+          return;
+        }
+
+        const tr = data.targetedResult;
+        const existingDoc = cloudDocsBySku[normSku];
+        const prevSnap = buildSnapshotForProduct(prod);
+        const nowIso = tr.checkedAt || new Date().toISOString();
+
+        const existingAudit =
+          existingDoc?.fieldAuditRecords || existingDoc?.mediaAndDocs?.fieldAuditRecords || {};
+        const nextAuditRec: Partial<CanonicalFieldAuditRecord> = {
+          key: targetField as CanonicalAuditFieldKey,
+          value: tr.status === "VERIFIED" ? tr.foundValue : "",
+          ...(tr.status !== "VERIFIED" && tr.foundValue
+            ? { possibleCandidate: tr.foundValue }
+            : {}),
+          status: tr.status,
+          source: tr.source,
+          ...(tr.sourceUrl ? { sourceUrl: tr.sourceUrl } : {}),
+          sourceType: tr.sourceType,
+          checkedAt: nowIso,
+          reason: tr.reason,
+        };
+        const mergedAudit = {
+          ...existingAudit,
+          [targetField]: nextAuditRec,
+        };
+
+        const nextManufacturer =
+          targetField === "manufacturer" && tr.status === "VERIFIED" && tr.foundValue
+            ? tr.foundValue
+            : existingDoc?.manufacturer ||
+              (prod.brand && !/סבן|saban/i.test(prod.brand) ? prod.brand : "");
+        const nextCommercialAlt =
+          tr.commercialAltName ||
+          (targetField === "commercial_alt_name" && tr.foundValue ? tr.foundValue : "") ||
+          existingDoc?.commercialAltName ||
+          "";
+        const nextOfficialPage =
+          tr.officialProductPageUrl ||
+          (targetField === "official_product_page" && tr.status === "VERIFIED"
+            ? tr.foundValue
+            : "") ||
+          existingDoc?.officialProductPageUrl ||
+          "";
+        const nextTdsUrl =
+          tr.technicalSheetPdfUrl ||
+          (targetField === "technical_sheet_pdf" && tr.status === "VERIFIED"
+            ? tr.foundValue
+            : "") ||
+          existingDoc?.mediaAndDocs?.technicalSheetUrl ||
+          "";
+        const nextGuideUrl =
+          tr.installationGuideUrl || existingDoc?.mediaAndDocs?.installationGuideUrl || "";
+        const nextImageUrl =
+          tr.imageUrl ||
+          (targetField === "product_image" && tr.foundValue ? tr.foundValue : "") ||
+          existingDoc?.mediaAndDocs?.imageUrl ||
+          prod.image ||
+          "";
+        const nextVideoUrl =
+          tr.videoUrl ||
+          (targetField === "instructional_video" && tr.foundValue ? tr.foundValue : "") ||
+          existingDoc?.mediaAndDocs?.videoUrl ||
+          prod.videoUrl ||
+          "";
+
+        const mergedGrounding = Array.from(
+          new Map(
+            [...(existingDoc?.groundingSources || []), ...tr.groundingSources].map((g) => [
+              g.uri,
+              g,
+            ]),
+          ).values(),
+        ).slice(0, 12);
+
+        const nextDoc: ProductCloudEnrichmentDoc = {
+          sku: normSku,
+          officialName: prod.name,
+          manufacturer: nextManufacturer,
+          ...(nextCommercialAlt ? { commercialAltName: nextCommercialAlt } : {}),
+          ...(nextOfficialPage ? { officialProductPageUrl: nextOfficialPage } : {}),
+          mediaAndDocs: {
+            imageUrl: nextImageUrl,
+            videoUrl: nextVideoUrl,
+            technicalSheetUrl: nextTdsUrl,
+            installationGuideUrl: nextGuideUrl,
+            sourceDomain:
+              extractDomainFromUrl(nextOfficialPage || nextTdsUrl) ||
+              existingDoc?.mediaAndDocs?.sourceDomain ||
+              "",
+            verifiedAt:
+              tr.status === "VERIFIED" ? nowIso : existingDoc?.mediaAndDocs?.verifiedAt || "",
+            ...(nextOfficialPage ? { officialProductPageUrl: nextOfficialPage } : {}),
+            ...(nextCommercialAlt ? { commercialAltName: nextCommercialAlt } : {}),
+            ...(existingDoc?.notApplicableJustifications
+              ? { notApplicableJustifications: existingDoc.notApplicableJustifications }
+              : {}),
+            fieldAuditRecords: mergedAudit,
+          },
+          verificationStatus:
+            existingDoc?.verificationStatus === "VERIFIED"
+              ? "VERIFIED"
+              : tr.status === "VERIFIED" && Boolean(nextManufacturer && nextOfficialPage)
+                ? "VERIFIED"
+                : "UNVERIFIED",
+          workflowStatus: existingDoc?.workflowStatus || "PENDING_APPROVAL",
+          notApplicableFields: existingDoc?.notApplicableFields || [],
+          ...(existingDoc?.notApplicableJustifications
+            ? { notApplicableJustifications: existingDoc.notApplicableJustifications }
+            : {}),
+          fieldAuditRecords: mergedAudit,
+          weightKg: existingDoc?.weightKg ?? prod.unitWeightKg ?? 0,
+          enrichedText:
+            existingDoc?.enrichedText ||
+            [prod.slangKeywords, prod.techSpec].filter(Boolean).join(" | "),
+          groundingSources: mergedGrounding,
+          ...(existingDoc?.salesEngine ? { salesEngine: existingDoc.salesEngine } : {}),
+          lastVerifiedAt: tr.status === "VERIFIED" ? nowIso : existingDoc?.lastVerifiedAt || "",
+          updatedAt: nowIso,
+          updatedByUid: firebaseUser?.uid || "pin-admin",
+          updatedByEmail: firebaseUser?.email || "admin@h-saban.local",
+        };
+
+        const cloudRes = await saveProductEnrichmentToCloud({
+          docData: nextDoc,
+          ...(existingDoc ? { existingDoc } : {}),
+          relationships: relationshipsByBaseSku[normSku] || [],
+          previousSnapshot: prevSnap,
+          action: "save",
+          actorName: updatedBy.trim() || "חיפוש מקור ממוקד",
+          note: `חיפוש מקור חסר לשדה ${targetField}: ${tr.status}`,
+        });
+        setCloudDocsBySku((prev) => ({ ...prev, [normSku]: nextDoc }));
+        setHistoryEntries((prev) => [cloudRes.historyEntry, ...prev]);
+
+        if (tr.status === "VERIFIED") {
+          toast.success(`נמצא ואומת מקור יצרן רשמי (${tr.source})`);
+        } else {
+          toast.info(`תוצאת חיפוש נשמרה כ-${tr.status}: ${tr.reason}`);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "שגיאה בחיפוש מקור חסר");
+      } finally {
+        setSearchingFieldKey(null);
+      }
+    },
+    [
+      products,
+      cloudDocsBySku,
+      relationshipsByBaseSku,
+      buildSnapshotForProduct,
+      enrichSingleSku,
+      firebaseUser,
+      updatedBy,
+    ],
+  );
+
   const handleToggleNotApplicable = useCallback(
-    async (sku: string, key: EnrichmentScoreComponentKey) => {
+    async (
+      sku: string,
+      key: EnrichmentScoreComponentKey | CanonicalAuditFieldKey,
+      justification?: string,
+    ) => {
       const prod = products.find((p) => skusMatch(p.sku, sku));
       if (!prod) return;
       const normSku = normalizeSku(sku);
       const existingDoc = cloudDocsBySku[normSku];
+      const currentJustifications = {
+        ...(existingDoc?.notApplicableJustifications ||
+          existingDoc?.mediaAndDocs?.notApplicableJustifications ||
+          {}),
+      };
+      const isAlreadyNa = Boolean(currentJustifications[key]);
+
+      if (!isAlreadyNa && (!justification || justification.trim().length < 5)) {
+        toast.error("סימון NOT_APPLICABLE מחייב הצדקה מקצועית (לפחות 5 תווים).");
+        return;
+      }
+
+      if (isAlreadyNa) {
+        delete currentJustifications[key];
+      } else if (justification) {
+        currentJustifications[key] = justification.trim();
+      }
+
       const currentNa = existingDoc?.notApplicableFields || [];
-      const nextNa = currentNa.includes(key)
+      const nextNa = isAlreadyNa
         ? currentNa.filter((k) => k !== key)
-        : [...currentNa, key];
+        : Array.from(new Set([...currentNa, key as EnrichmentScoreComponentKey]));
 
       const prevSnap = buildSnapshotForProduct(prod);
       const nowIso = new Date().toISOString();
       const nextDoc: ProductCloudEnrichmentDoc = existingDoc
-        ? { ...existingDoc, notApplicableFields: nextNa, updatedAt: nowIso }
+        ? {
+            ...existingDoc,
+            notApplicableFields: nextNa,
+            notApplicableJustifications: currentJustifications,
+            mediaAndDocs: {
+              ...existingDoc.mediaAndDocs,
+              notApplicableJustifications: currentJustifications,
+            },
+            updatedAt: nowIso,
+          }
         : {
             sku: normSku,
             officialName: prod.name,
-            manufacturer: prod.brand || "",
+            manufacturer: prod.brand && !/סבן|saban/i.test(prod.brand) ? prod.brand : "",
             mediaAndDocs: {
               imageUrl: prod.hasRealImage && prod.image ? prod.image : "",
               videoUrl: prod.videoUrl || prod.mediaUrl || "",
-              technicalSheetUrl: prod.tdsUrl || prod.manufacturerUrl || "",
+              technicalSheetUrl: prod.tdsUrl || "",
               installationGuideUrl: "",
               sourceDomain: "",
               verifiedAt: "",
+              notApplicableJustifications: currentJustifications,
             },
             verificationStatus: "UNVERIFIED",
             workflowStatus: "DRAFT",
             notApplicableFields: nextNa,
+            notApplicableJustifications: currentJustifications,
             weightKg: prod.unitWeightKg ?? 0,
             enrichedText: [prod.slangKeywords, prod.techSpec].filter(Boolean).join(" | "),
             groundingSources: [],
@@ -1068,11 +1350,15 @@ export function KnowledgeEnrichmentWorkspace({
         previousSnapshot: prevSnap,
         action: "save",
         actorName: updatedBy.trim() || "ראמי מסארווה",
-        note: `עדכון שדות NOT_APPLICABLE (${key})`,
+        note: isAlreadyNa
+          ? `ביטול NOT_APPLICABLE (${key})`
+          : `NOT_APPLICABLE (${key}): ${currentJustifications[key]}`,
       });
       setCloudDocsBySku((prev) => ({ ...prev, [normSku]: nextDoc }));
       setHistoryEntries((prev) => [res.historyEntry, ...prev]);
-      toast.success("מדד ההתאמה עודכן בזמן אמת");
+      toast.success(
+        isAlreadyNa ? "השדה הוחזר לחישוב פעיל" : "נשמרה הצדקת NOT_APPLICABLE (ללא העלאת ציון)",
+      );
     },
     [
       products,
@@ -1959,6 +2245,8 @@ export function KnowledgeEnrichmentWorkspace({
                 catalog={products}
                 {...(activeCloudDoc ? { cloudDoc: activeCloudDoc } : {})}
                 {...(activeRelationships ? { storedRelationships: activeRelationships } : {})}
+                searchingFieldKey={searchingFieldKey}
+                onFindMissingSource={findMissingSourceForField}
                 onSaveDirect={saveDirectToSheet}
                 onToggleNotApplicable={handleToggleNotApplicable}
                 onInspectRelatedSku={inspectRelatedSku}

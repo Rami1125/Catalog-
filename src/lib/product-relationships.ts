@@ -6,6 +6,7 @@
 import { normalizeSku, skusMatch, type Product } from "./sku";
 import { TECHNICAL_RULES_BY_SKU } from "./technicalRules";
 import type {
+  AuditSourceType,
   CatalogIntegrityAlert,
   ProductCloudEnrichmentDoc,
   ProductRelationship,
@@ -48,6 +49,7 @@ export interface SmartComplementSolution {
 export const OFFICIAL_MANUFACTURER_DOMAINS = [
   "sika.com",
   "isr.sika.com",
+  "termokir.co.il",
   "thermokir.co.il",
   "carmit-mrfix.com",
   "carmit.co.il",
@@ -69,12 +71,38 @@ export const OFFICIAL_MANUFACTURER_DOMAINS = [
   "dewalt.co.il",
   "sii.org.il",
   "standards.org.il",
+  "mapei.com",
+  "weber.co.il",
+  "saint-gobain.co.il",
+] as const;
+
+export const DISTRIBUTOR_AND_RESELLER_DOMAINS = [
   "h-saban.co.il",
+  "ksp.co.il",
+  "ace.co.il",
+  "homecenter.co.il",
+  "zap.co.il",
+  "diy.co.il",
+  "yad2.co.il",
+  "amazon.com",
+  "ebay.com",
+  "aliexpress.com",
+  "facebook.com",
+  "instagram.com",
+] as const;
+
+export const SEARCH_ENGINE_DOMAINS = [
+  "google.com",
+  "google.co.il",
+  "bing.com",
+  "duckduckgo.com",
+  "search.yahoo.com",
+  "vertexaisearch.cloud.google.com",
 ] as const;
 
 const BRAND_DOMAIN_HINTS: ReadonlyArray<{ brandRe: RegExp; domainTokens: string[] }> = [
   { brandRe: /\bsika\b|סיקה/i, domainTokens: ["sika"] },
-  { brandRe: /תרמוקיר|thermokir/i, domainTokens: ["thermokir"] },
+  { brandRe: /תרמוקיר|thermokir|termokir/i, domainTokens: ["termokir", "thermokir"] },
   { brandRe: /כרמית|מיסטר\s*פיקס|mr\.?\s*fix/i, domainTokens: ["carmit", "mrfix"] },
   { brandRe: /טמבור|tambour/i, domainTokens: ["tambour"] },
   { brandRe: /נירלט|nirlat/i, domainTokens: ["nirlat"] },
@@ -100,33 +128,72 @@ export function extractDomainFromUrl(url: string): string {
 export function isOfficialManufacturerSource(
   url: string,
   brandHint = "",
-): { isOfficial: boolean; domain: string; reason: string } {
+): { isOfficial: boolean; sourceType: AuditSourceType; domain: string; reason: string } {
   const cleaned = (url || "").trim();
   if (!/^https?:\/\//i.test(cleaned)) {
-    return { isOfficial: false, domain: "", reason: "חסר קישור HTTP/HTTPS תקני למקור יצרן" };
+    return {
+      isOfficial: false,
+      sourceType: "none",
+      domain: "",
+      reason: "חסר קישור HTTP/HTTPS תקני למקור יצרן",
+    };
   }
   const domain = extractDomainFromUrl(cleaned);
   if (!domain || !domain.includes(".")) {
-    return { isOfficial: false, domain: "", reason: "כתובת דומיין אינה תקינה" };
+    return {
+      isOfficial: false,
+      sourceType: "none",
+      domain: "",
+      reason: "כתובת דומיין אינה תקינה",
+    };
+  }
+
+  if (SEARCH_ENGINE_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) {
+    return {
+      isOfficial: false,
+      sourceType: "search_result",
+      domain,
+      reason: `תוצאה ממנוע חיפוש (${domain}) אינה מהווה אימות יצרן`,
+    };
+  }
+
+  if (DISTRIBUTOR_AND_RESELLER_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) {
+    return {
+      isOfficial: false,
+      sourceType: "distributor_site",
+      domain,
+      reason: `אתר משווק/חנות (${domain}) אינו מקור יצרן רשמי`,
+    };
   }
 
   const matchedKnown = OFFICIAL_MANUFACTURER_DOMAINS.some(
     (d) => domain === d || domain.endsWith(`.${d}`),
   );
   if (matchedKnown) {
-    return { isOfficial: true, domain, reason: `מקור יצרן/תקן רשמי (${domain})` };
+    return {
+      isOfficial: true,
+      sourceType: "official_manufacturer",
+      domain,
+      reason: `מקור יצרן/תקן רשמי (${domain})`,
+    };
   }
 
   if (brandHint.trim()) {
     for (const entry of BRAND_DOMAIN_HINTS) {
       if (entry.brandRe.test(brandHint) && entry.domainTokens.some((tok) => domain.includes(tok))) {
-        return { isOfficial: true, domain, reason: `דומיין תואם יצרן רשמי (${domain})` };
+        return {
+          isOfficial: true,
+          sourceType: "official_manufacturer",
+          domain,
+          reason: `דומיין תואם יצרן רשמי (${domain})`,
+        };
       }
     }
   }
 
   return {
     isOfficial: false,
+    sourceType: "distributor_site",
     domain,
     reason: `הקישור (${domain}) אינו מזוהה כדומיין יצרן או תקן רשמי`,
   };
@@ -315,14 +382,26 @@ export function sanitizeStoredRelationships(
       rel.technical_document_source || "",
       rel.manufacturer_source || "",
     );
+    const hasVerifiedTimestamp = Boolean(rel.last_verified_at && rel.last_verified_at.trim());
+    const hasValidManufacturer = Boolean(
+      rel.manufacturer_source &&
+      rel.manufacturer_source.trim() &&
+      !/ח\.?\s*סבן|saban/i.test(rel.manufacturer_source),
+    );
 
     // Required products or items missing from catalog cannot hold VERIFIED status without official proof
     let verificationStatus: VerificationStatus;
     if (!targetProduct) {
       verificationStatus = "UNVERIFIED";
-    } else if (rel.relationship_type === "REQUIRED" && !officialDocCheck.isOfficial) {
+    } else if (
+      rel.relationship_type === "REQUIRED" &&
+      (!officialDocCheck.isOfficial || !hasVerifiedTimestamp || !hasValidManufacturer)
+    ) {
       verificationStatus = "UNVERIFIED";
-    } else if (rel.verification_status === "VERIFIED" && !officialDocCheck.isOfficial) {
+    } else if (
+      rel.verification_status === "VERIFIED" &&
+      (!officialDocCheck.isOfficial || !hasVerifiedTimestamp || !hasValidManufacturer)
+    ) {
       verificationStatus = "UNVERIFIED";
     } else {
       verificationStatus = rel.verification_status;
@@ -349,31 +428,60 @@ function resolveOfficialSourceForProduct(
 ): {
   docUrl: string;
   isOfficialSource: boolean;
+  isOfficialCloudSource: boolean;
   domain: string;
 } {
-  const candidates = [
-    cloudDoc?.mediaAndDocs.technicalSheetUrl || "",
-    cloudDoc?.mediaAndDocs.installationGuideUrl || "",
-    product.tdsUrl || "",
-    product.manufacturerUrl || "",
+  const cloudCandidates = [
+    cloudDoc?.officialProductPageUrl || "",
+    cloudDoc?.mediaAndDocs?.officialProductPageUrl || "",
+    cloudDoc?.mediaAndDocs?.technicalSheetUrl || "",
+    cloudDoc?.mediaAndDocs?.installationGuideUrl || "",
     ...(cloudDoc?.groundingSources?.map((g) => g.uri) || []),
   ]
     .map((u) => u.trim())
     .filter((u) => /^https?:\/\//i.test(u));
 
-  const brandHint = `${cloudDoc?.manufacturer || ""} ${product.brand || ""} ${product.name}`;
+  const sheetCandidates = [product.tdsUrl || "", product.manufacturerUrl || ""]
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u));
 
-  for (const candidate of candidates) {
+  const rawCloudMfg =
+    cloudDoc?.manufacturer && !/ח\.?\s*סבן|saban/i.test(cloudDoc.manufacturer)
+      ? cloudDoc.manufacturer
+      : "";
+  const rawCatalogBrand =
+    product.brand && !/ח\.?\s*סבן|saban/i.test(product.brand) ? product.brand : "";
+  const brandHint = `${rawCloudMfg} ${rawCatalogBrand} ${product.name}`.trim();
+
+  for (const candidate of cloudCandidates) {
     const check = isOfficialManufacturerSource(candidate, brandHint);
     if (check.isOfficial) {
-      return { docUrl: candidate, isOfficialSource: true, domain: check.domain };
+      return {
+        docUrl: candidate,
+        isOfficialSource: true,
+        isOfficialCloudSource: true,
+        domain: check.domain,
+      };
     }
   }
 
-  const firstHttp = candidates[0] || "";
+  for (const candidate of sheetCandidates) {
+    const check = isOfficialManufacturerSource(candidate, brandHint);
+    if (check.isOfficial) {
+      return {
+        docUrl: candidate,
+        isOfficialSource: true,
+        isOfficialCloudSource: false,
+        domain: check.domain,
+      };
+    }
+  }
+
+  const firstHttp = cloudCandidates[0] || sheetCandidates[0] || "";
   return {
     docUrl: firstHttp,
     isOfficialSource: false,
+    isOfficialCloudSource: false,
     domain: extractDomainFromUrl(firstHttp),
   };
 }
@@ -403,11 +511,25 @@ function buildRuleAndTextRelationships(
   const unverifiedItems: UnverifiedProductItem[] = [];
 
   const sourceInfo = resolveOfficialSourceForProduct(product, cloudDoc);
+  const explicitCloudMfg =
+    cloudDoc?.manufacturer && !/ח\.?\s*סבן|saban/i.test(cloudDoc.manufacturer)
+      ? cloudDoc.manufacturer.trim()
+      : "";
+  const explicitCatalogBrand =
+    product.brand && !/ח\.?\s*סבן|saban/i.test(product.brand) ? product.brand.trim() : "";
+  const hasVerifiedManufacturerName = Boolean(explicitCloudMfg || explicitCatalogBrand);
   const detectedMfg =
-    cloudDoc?.manufacturer ||
+    explicitCloudMfg ||
+    explicitCatalogBrand ||
     detectPreferredManufacturer(`${product.name} ${corpus}`).manufacturer ||
-    product.brand ||
     "";
+  const checkedAt = (cloudDoc?.lastVerifiedAt || cloudDoc?.mediaAndDocs?.verifiedAt || "").trim();
+  const hasOfficialCloudProof =
+    sourceInfo.isOfficialCloudSource &&
+    Boolean(sourceInfo.docUrl) &&
+    cloudDoc?.verificationStatus === "VERIFIED" &&
+    Boolean(checkedAt) &&
+    hasVerifiedManufacturerName;
 
   // 1. Domain Engineering Rules (TECHNICAL_RULES_BY_SKU) matched strictly against live catalog
   const rule = TECHNICAL_RULES_BY_SKU[baseNorm];
@@ -431,8 +553,8 @@ function buildRuleAndTextRelationships(
       seenRelSkus.add(relKey);
 
       const isMandated = /חובה/.test(companion.reason);
-      // REQUIRED products MUST have a verified official manufacturer or technical doc source
-      const isVerifiedRel = sourceInfo.isOfficialSource && Boolean(sourceInfo.docUrl);
+      // REQUIRED products MUST have verified official manufacturer proof (not raw unverified text)
+      const isVerifiedRel = hasOfficialCloudProof;
 
       relationships.push({
         id: makeRelationshipId(baseNorm, catalogMatch.sku),
@@ -444,11 +566,11 @@ function buildRuleAndTextRelationships(
         application_condition: isMandated
           ? "חובה הנדסית לפי נוהל היישום של היצרן"
           : "משלים מערכת מומלץ לביצוע תקני",
-        manufacturer_source: detectedMfg || "תקן הנדסי ח. סבן",
+        manufacturer_source: detectedMfg,
         technical_document_source: sourceInfo.docUrl,
         confidence_score: isVerifiedRel ? 92 : 65,
         verification_status: isVerifiedRel ? "VERIFIED" : "UNVERIFIED",
-        last_verified_at: isVerifiedRel ? cloudDoc?.lastVerifiedAt || "" : "",
+        last_verified_at: isVerifiedRel ? checkedAt : "",
       });
     }
   }
@@ -491,10 +613,7 @@ function buildRuleAndTextRelationships(
         ? "REQUIRED"
         : "COMPLEMENTARY";
 
-    const hasProvenSource =
-      sourceInfo.isOfficialSource &&
-      Boolean(sourceInfo.docUrl) &&
-      (cloudDoc?.verificationStatus === "VERIFIED" || Boolean(product.manufacturerUrl));
+    const hasProvenSource = hasOfficialCloudProof;
 
     const verificationStatus: VerificationStatus = hasProvenSource ? "VERIFIED" : "UNVERIFIED";
 
@@ -526,7 +645,7 @@ function buildRuleAndTextRelationships(
       technical_document_source: sourceInfo.docUrl,
       confidence_score: verificationStatus === "VERIFIED" ? 92 : 62,
       verification_status: verificationStatus,
-      last_verified_at: verificationStatus === "VERIFIED" ? cloudDoc?.lastVerifiedAt || "" : "",
+      last_verified_at: verificationStatus === "VERIFIED" ? checkedAt : "",
     });
   }
 

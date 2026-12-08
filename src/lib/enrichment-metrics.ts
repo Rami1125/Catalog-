@@ -14,7 +14,10 @@ import {
 } from "./product-relationships";
 import { normalizeSku, skusMatch, type Product } from "./sku";
 import type {
+  AuditSourceType,
   BaseProductInfo,
+  CanonicalAuditFieldKey,
+  CanonicalFieldAuditRecord,
   EnrichmentScoreComponentKey,
   EnrichmentWorkflowStatus,
   FieldAuditStatus,
@@ -66,11 +69,23 @@ export const WEIGHTED_SCORE_PILLARS: ReadonlyArray<{
 ];
 
 export interface ProductMetricsResult {
-  score: number; // Weighted Total Score 0 - 100
-  completenessScore: number; // 0 - 100
+  score: number; // Weighted Total Score 0 - 100 (alias for FINAL_KNOWLEDGE_SCORE)
+  CATALOG_COMPLETENESS: number; // 0 - 100: Google Sheets מילון_לוגיסט fill rate
+  MANUFACTURER_VERIFICATION: number; // 0 - 100: verified official fields / 16
+  FINAL_KNOWLEDGE_SCORE: number; // 0 - 100: weighted score never inflated by unverified catalog text
+  catalogCompletenessScore: number; // 0 - 100
+  manufacturerVerificationScore: number; // 0 - 100
+  verifiedFieldsCount: number;
+  totalAuditFields: number;
+  completenessScore: number; // 0 - 100 (back-compat alias for CATALOG_COMPLETENESS)
   sourceVerificationScore: number; // 0 - 100
   productRelationshipScore: number; // 0 - 100
   finalKnowledgeScore: number; // 0 - 100
+  possibleManufacturer?: string;
+  verifiedManufacturer?: string;
+  commercialAltName?: string;
+  auditFields: CanonicalFieldAuditRecord[];
+  auditFieldsMap: Record<CanonicalAuditFieldKey, CanonicalFieldAuditRecord>;
   weighted: WeightedKnowledgeBreakdown;
   fieldStatuses: Record<EnrichmentScoreComponentKey, FieldStatusRecord>;
   conflicts: string[];
@@ -353,10 +368,43 @@ export function computeFiveTonLogistics(rawWeight: unknown): FiveTonLogisticsRes
   };
 }
 
+function isDistributorName(name: string): boolean {
+  return /ח\.?\s*סבן|saban/i.test((name || "").trim());
+}
+
+function hasValidNaJustification(
+  justifications: Record<string, string> | undefined,
+  key: string,
+): string {
+  const j = (justifications?.[key] || "").trim();
+  return j.length >= 5 ? j : "";
+}
+
+function getEffectiveCloudAuditRecord(
+  cloudDoc: ProductCloudEnrichmentDoc | undefined,
+  key: CanonicalAuditFieldKey,
+): Partial<CanonicalFieldAuditRecord> | undefined {
+  return cloudDoc?.fieldAuditRecords?.[key] ?? cloudDoc?.mediaAndDocs?.fieldAuditRecords?.[key];
+}
+
+function isFieldOfficiallyVerifiedInCloud(
+  rec: Partial<CanonicalFieldAuditRecord> | undefined,
+  brandHint: string,
+): boolean {
+  if (!rec || rec.status !== "VERIFIED") return false;
+  if (!rec.checkedAt || !rec.checkedAt.trim()) return false;
+  if (rec.sourceUrl && rec.sourceUrl.trim()) {
+    const check = isOfficialManufacturerSource(rec.sourceUrl, brandHint);
+    return check.isOfficial;
+  }
+  return rec.sourceType === "official_manufacturer" || rec.sourceType === "catalog_erp";
+}
+
 /**
  * Fix 4 — Strict Media Verification:
  * Never marks an image or video VERIFIED based solely on the existence of a URL.
- * Checks direct valid HTTP(S) format, relevance to product/brand, and official manufacturer/channel proof.
+ * Checks direct valid HTTP(S) format, official manufacturer source (never distributor/search),
+ * and requires verified manufacturer/product evidence (not inferred from raw catalog text).
  */
 export function verifyProductMedia(params: {
   product: Product;
@@ -364,19 +412,26 @@ export function verifyProductMedia(params: {
   videoUrl?: string;
   detectedBrand?: string;
   manufacturer?: string;
+  commercialAltName?: string;
   officialTechUrl?: string;
+  hasVerifiedManufacturerEvidence?: boolean;
   groundingSources?: Array<{ title: string; uri: string }>;
 }): ProductMediaVerification {
   const {
     product,
     detectedBrand = params.manufacturer || "",
+    commercialAltName = "",
     officialTechUrl = "",
+    hasVerifiedManufacturerEvidence,
     groundingSources = [],
   } = params;
-  const safeBrand = (detectedBrand || "").trim();
+  const safeBrand = !isDistributorName(detectedBrand) ? detectedBrand.trim() : "";
+  const safeProductBrand = !isDistributorName(product.brand || "")
+    ? (product.brand || "").trim()
+    : "";
   const rawImg = (params.imageUrl || "").trim();
   const rawVid = (params.videoUrl || "").trim();
-  const brandHint = `${safeBrand} ${product.brand || ""} ${product.name}`;
+  const brandHint = `${safeBrand} ${safeProductBrand} ${commercialAltName} ${product.name}`.trim();
 
   const evaluateImage = (): MediaVerificationDetail => {
     if (
@@ -417,16 +472,24 @@ export function verifyProductMedia(params: {
 
     const urlLower = rawImg.toLowerCase();
     const skuNorm = normalizeSku(product.sku).toLowerCase();
+    const altTokens = commercialAltName
+      .toLowerCase()
+      .split(/[\s\-_/]+/)
+      .filter((t) => t.length >= 3);
     const nameTokens = product.name
       .toLowerCase()
       .split(/[\s\-_/]+/)
       .filter((t) => t.length >= 3);
     const matchesProduct =
       (skuNorm.length >= 3 && urlLower.includes(skuNorm)) ||
+      altTokens.some((tok) => urlLower.includes(tok)) ||
       nameTokens.some((tok) => urlLower.includes(tok)) ||
-      (isOfficialSource && hasImageSignal);
+      (isOfficialSource && hasImageSignal && hasVerifiedManufacturerEvidence !== false);
 
-    const verified = isDirectValidUrl && isOfficialSource && matchesProduct;
+    const evidenceOk =
+      hasVerifiedManufacturerEvidence !== undefined ? hasVerifiedManufacturerEvidence : true;
+    const verified = isDirectValidUrl && isOfficialSource && matchesProduct && evidenceOk;
+
     return {
       status: verified ? "VERIFIED" : "UNVERIFIED",
       url: rawImg,
@@ -439,8 +502,10 @@ export function verifyProductMedia(params: {
         : !isDirectValidUrl
           ? "קישור תמונה אינו קובץ תמונה ישיר ותקין"
           : !isOfficialSource
-            ? `תמונה ממקור לא רשמי (${sourceCheck.domain || "לא מזוהה"}) — מסומנת UNVERIFIED`
-            : "קישור תמונה קיים אך התאמתו למוצר טרם אומתה",
+            ? sourceCheck.reason
+            : !evidenceOk
+              ? `תמונה בדומיין (${sourceCheck.domain}) טרם אומתה התאמתה למוצר מול מקור יצרן רשמי`
+              : "קישור תמונה קיים אך התאמתו למוצר טרם אומתה",
     };
   };
 
@@ -473,7 +538,7 @@ export function verifyProductMedia(params: {
       return (
         g.uri === rawVid ||
         (gLower.includes(rawVid.toLowerCase()) &&
-          (/sika|סיקה|טמבור|tambour|נירלט|nirlat|תרמוקיר|thermokir|כרמית|carmit|knauf|קנאוף|נשר|איטונג/.test(
+          (/sika|סיקה|טמבור|tambour|נירלט|nirlat|תרמוקיר|thermokir|termokir|כרמית|carmit|knauf|קנאוף|נשר|איטונג/.test(
             gLower,
           ) ||
             Boolean(safeBrand && gLower.includes(safeBrand.toLowerCase()))))
@@ -487,7 +552,10 @@ export function verifyProductMedia(params: {
       domainCheck.isOfficial ||
       (safeBrand.length >= 2 && urlLower.includes(safeBrand.toLowerCase()));
 
-    const verified = isDirectValidUrl && isOfficialSource && matchesProduct;
+    const evidenceOk =
+      hasVerifiedManufacturerEvidence !== undefined ? hasVerifiedManufacturerEvidence : true;
+    const verified = isDirectValidUrl && isOfficialSource && matchesProduct && evidenceOk;
+
     return {
       status: verified ? "VERIFIED" : "UNVERIFIED",
       url: rawVid,
@@ -499,7 +567,9 @@ export function verifyProductMedia(params: {
         ? `סרטון הדרכה מאומת ממקור רשמי (${domain})`
         : !isDirectValidUrl
           ? "קישור סרטון אינו בפורמט וידאו תקין"
-          : "קישור סרטון קיים אך ללא אימות ערוץ/מקור יצרן רשמי — מסומן UNVERIFIED",
+          : !evidenceOk
+            ? "קישור סרטון קיים — טרם אומת כשייך רשמית ליצרן ולמוצר"
+            : "קישור סרטון קיים אך ללא אימות ערוץ/מקור יצרן רשמי — מסומן UNVERIFIED",
     };
   };
 
@@ -521,6 +591,10 @@ export function computeProductMetrics(
   const cloudDoc = options?.cloudDoc;
   const catalogIndex = options?.catalogIndex ?? buildCatalogIndex(catalog);
   const combined = getCombinedText(product, cloudDoc);
+  const naJustifications =
+    cloudDoc?.notApplicableJustifications ||
+    cloudDoc?.mediaAndDocs?.notApplicableJustifications ||
+    {};
 
   // Validate weight strictly (Fix 1)
   const rawPreferredWeight =
@@ -555,65 +629,153 @@ export function computeProductMetrics(
     conflicts.push(`מק״ט כפול (${product.sku}) ב-מילון_לוגיסט`);
   }
 
-  const detectedBrand = detectPreferredManufacturer(
-    `${cloudDoc?.manufacturer || ""} ${product.brand || ""} ${product.name} ${combined}`,
-  );
-  const resolvedManufacturer =
-    cloudDoc?.manufacturer?.trim() || product.brand?.trim() || detectedBrand.manufacturer || "";
-  const hasManufacturer = Boolean(resolvedManufacturer);
+  const weightConflict = conflicts.some((c) => c.includes("משקל"));
+  const identityConflict = conflicts.some((c) => c.includes("מק״ט כפול"));
 
-  const techDocUrl = (
-    cloudDoc?.mediaAndDocs.technicalSheetUrl ||
-    product.tdsUrl ||
-    product.manufacturerUrl ||
+  // Anti-inference rule: commercial name / slang NEVER verifies manufacturer on its own
+  const rawCatalogBrand = !isDistributorName(product.brand || "")
+    ? (product.brand || "").trim()
+    : "";
+  const rawCloudManufacturer = !isDistributorName(cloudDoc?.manufacturer || "")
+    ? (cloudDoc?.manufacturer || "").trim()
+    : "";
+  const detectedBrandCandidate = detectPreferredManufacturer(
+    `${rawCloudManufacturer} ${rawCatalogBrand} ${product.name} ${combined}`,
+  );
+  const possibleManufacturer =
+    rawCloudManufacturer || rawCatalogBrand || detectedBrandCandidate.manufacturer || "";
+
+  // Extract candidate commercial alternative code/name from raw text (e.g. PL130)
+  const cloudAltName = (
+    cloudDoc?.commercialAltName ||
+    cloudDoc?.mediaAndDocs?.commercialAltName ||
     ""
   ).trim();
-  const guideUrl = (cloudDoc?.mediaAndDocs.installationGuideUrl || "").trim();
-  const imgRaw = (cloudDoc?.mediaAndDocs.imageUrl || product.image || "").trim();
+  const altCodeMatch = combined.match(/\b([A-Z]{1,4}[- ]?\d{2,4}[A-Z]?)\b/);
+  const candidateAltName = cloudAltName || altCodeMatch?.[1]?.trim() || "";
+
+  // Official URLs verified in Cloud / targeted audit (raw spreadsheet URLs alone do NOT count as verified)
+  const cloudTechUrl = (cloudDoc?.mediaAndDocs?.technicalSheetUrl || "").trim();
+  const cloudGuideUrl = (cloudDoc?.mediaAndDocs?.installationGuideUrl || "").trim();
+  const cloudOfficialPageUrl = (
+    cloudDoc?.officialProductPageUrl ||
+    cloudDoc?.mediaAndDocs?.officialProductPageUrl ||
+    ""
+  ).trim();
+  const rawSheetTechUrl = (product.tdsUrl || "").trim();
+  const rawSheetMfgUrl = (product.manufacturerUrl || "").trim();
+  const techDocUrl = cloudTechUrl || rawSheetTechUrl;
+  const guideUrl = cloudGuideUrl;
+  const officialProductPageCandidate =
+    cloudOfficialPageUrl || rawSheetMfgUrl || cloudTechUrl || rawSheetTechUrl;
+
+  const imgRaw = (cloudDoc?.mediaAndDocs?.imageUrl || product.image || "").trim();
   const videoRaw = (
-    cloudDoc?.mediaAndDocs.videoUrl ||
+    cloudDoc?.mediaAndDocs?.videoUrl ||
     product.videoUrl ||
     product.mediaUrl ||
     ""
   ).trim();
 
+  const brandHintForUrls = `${possibleManufacturer} ${product.name}`.trim();
   const groundingSources = cloudDoc?.groundingSources || [];
-  const groundedOfficialUrls = groundingSources
-    .map((g) => g.uri)
+  const cloudVerifiedOfficialUrls = [
+    cloudOfficialPageUrl,
+    cloudTechUrl,
+    cloudGuideUrl,
+    ...groundingSources.map((g) => g.uri),
+  ]
+    .map((u) => (u || "").trim())
     .filter(
-      (u) => isOfficialManufacturerSource(u, resolvedManufacturer || product.name).isOfficial,
+      (u) =>
+        /^https?:\/\//i.test(u) && isOfficialManufacturerSource(u, brandHintForUrls).isOfficial,
     );
 
-  const candidateSourceUrls = [
-    techDocUrl,
-    guideUrl,
-    (product.manufacturerUrl || "").trim(),
+  const rawAllCandidateUrls = [
+    cloudOfficialPageUrl,
+    cloudTechUrl,
+    cloudGuideUrl,
+    rawSheetMfgUrl,
+    rawSheetTechUrl,
     ...groundingSources.map((g) => g.uri),
-  ].filter((u) => /^https?:\/\//i.test(u));
+  ]
+    .map((u) => (u || "").trim())
+    .filter((u) => /^https?:\/\//i.test(u));
 
-  const primarySourceUrl = candidateSourceUrls[0] || "";
-  const officialSourceCheck = candidateSourceUrls
-    .map((u) => isOfficialManufacturerSource(u, `${resolvedManufacturer} ${product.name}`))
-    .find((c) => c.isOfficial);
+  const globalCheckedAt = (
+    cloudDoc?.lastVerifiedAt ||
+    cloudDoc?.mediaAndDocs?.verifiedAt ||
+    ""
+  ).trim();
 
-  const sourceDomain =
-    cloudDoc?.mediaAndDocs.sourceDomain ||
-    officialSourceCheck?.domain ||
-    extractDomainFromUrl(primarySourceUrl);
-  const hasManufacturerSource = Boolean(primarySourceUrl);
-  const hasOfficialManufacturerSource = Boolean(
-    officialSourceCheck?.isOfficial || groundedOfficialUrls.length > 0,
+  // Per-field cloud audit records (from targeted search or cloud verification)
+  const mfgAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "manufacturer");
+  const pageAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "official_product_page");
+  const tdsAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "technical_sheet_pdf");
+  const stdAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "israeli_standard");
+  const covAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "coverage_and_mix");
+  const appAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "application_guide");
+  const safAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "safety_and_limits");
+  const altAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "commercial_alt_name");
+  const relAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "product_relationships");
+  const imgAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "product_image");
+  const vidAuditRec = getEffectiveCloudAuditRecord(cloudDoc, "instructional_video");
+
+  const hasVerifiedCloudDoc = Boolean(
+    cloudDoc &&
+    cloudDoc.verificationStatus === "VERIFIED" &&
+    globalCheckedAt &&
+    cloudVerifiedOfficialUrls.length > 0 &&
+    Boolean(rawCloudManufacturer || rawCatalogBrand),
   );
 
-  // Strict Fix 4 Media Verification
+  const hasVerifiedManufacturerField =
+    (hasVerifiedCloudDoc && Boolean(rawCloudManufacturer || rawCatalogBrand)) ||
+    (isFieldOfficiallyVerifiedInCloud(mfgAuditRec, brandHintForUrls) &&
+      Boolean(mfgAuditRec?.value || rawCloudManufacturer));
+
+  const verifiedManufacturer = hasVerifiedManufacturerField
+    ? (mfgAuditRec?.value || rawCloudManufacturer || rawCatalogBrand || "").trim()
+    : "";
+  const verifiedSourceDomain =
+    (cloudDoc?.mediaAndDocs?.sourceDomain || "").trim() ||
+    extractDomainFromUrl(cloudVerifiedOfficialUrls[0] || "") ||
+    extractDomainFromUrl(rawAllCandidateUrls[0] || "");
+
+  // Strict media verification — requires verified manufacturer/product evidence (not inferred from sheet text)
+  const imageFieldVerified = isFieldOfficiallyVerifiedInCloud(imgAuditRec, brandHintForUrls);
+  const videoFieldVerified = isFieldOfficiallyVerifiedInCloud(vidAuditRec, brandHintForUrls);
+
   const mediaVerification = verifyProductMedia({
     product,
     imageUrl: imgRaw,
     videoUrl: videoRaw,
-    detectedBrand: resolvedManufacturer,
-    officialTechUrl: techDocUrl || primarySourceUrl,
+    detectedBrand: verifiedManufacturer || possibleManufacturer,
+    commercialAltName: candidateAltName,
+    officialTechUrl: cloudTechUrl || cloudOfficialPageUrl,
+    hasVerifiedManufacturerEvidence: hasVerifiedCloudDoc || imageFieldVerified,
     groundingSources,
   });
+
+  // For video specifically, allow dedicated video targeted verification if verified in fieldAuditRecords
+  if (
+    !hasVerifiedCloudDoc &&
+    videoFieldVerified &&
+    mediaVerification.video.status !== "VERIFIED" &&
+    vidAuditRec?.value
+  ) {
+    const vidReCheck = verifyProductMedia({
+      product,
+      imageUrl: "",
+      videoUrl: vidAuditRec.value,
+      detectedBrand: verifiedManufacturer || possibleManufacturer,
+      commercialAltName: candidateAltName,
+      officialTechUrl: cloudTechUrl || cloudOfficialPageUrl,
+      hasVerifiedManufacturerEvidence: true,
+      groundingSources,
+    });
+    mediaVerification.video = vidReCheck.video;
+  }
 
   const hasImage = mediaVerification.image.status !== "MISSING";
   const hasVideo = mediaVerification.video.status !== "MISSING";
@@ -623,6 +785,10 @@ export function computeProductMetrics(
   const hasApplication =
     APPLICATION_RE.test(combined) || Boolean(product.applicationMethod?.trim());
   const hasSafetyOrStandard = SAFETY_OR_STD_RE.test(combined) || Boolean(product.standard?.trim());
+  const stdExtractMatch = (product.standard || combined).match(
+    /ת["״']?י\s*\d[\d,\sו-]*|EN\s*\d{3,5}[^\s|,]*/i,
+  );
+  const candidateStandard = (product.standard || stdExtractMatch?.[0] || "").trim();
   const hasCriticalSafety =
     /אזהרה|אסור|חובה_לפני|סיכון|הגבלה/i.test(combined) ||
     (cloudDoc?.salesEngine?.contraindications?.length ?? 0) > 0;
@@ -653,34 +819,554 @@ export function computeProductMetrics(
     );
   }
 
-  // Verification status requires an actual official manufacturer source (not bare URL/text alone)
-  const verificationStatus: VerificationStatus =
-    cloudDoc?.verificationStatus === "VERIFIED" && hasOfficialManufacturerSource
-      ? "VERIFIED"
-      : hasOfficialManufacturerSource && (hasSpec || resolvedRels.all.length > 0)
-        ? "VERIFIED"
-        : conflicts.length > 0
-          ? "NEEDS_REVIEW"
-          : "UNVERIFIED";
+  const verificationStatus: VerificationStatus = hasVerifiedCloudDoc
+    ? "VERIFIED"
+    : conflicts.length > 0
+      ? "NEEDS_REVIEW"
+      : "UNVERIFIED";
 
   const workflowStatus: EnrichmentWorkflowStatus = cloudDoc?.workflowStatus || "DRAFT";
-  const naSet = new Set<EnrichmentScoreComponentKey>(cloudDoc?.notApplicableFields || []);
-  const isVerifiedSource = verificationStatus === "VERIFIED" && hasOfficialManufacturerSource;
+  const isVerifiedSource = hasVerifiedCloudDoc;
+  const hasManufacturerSource = rawAllCandidateUrls.length > 0;
+  const hasOfficialManufacturerSource = cloudVerifiedOfficialUrls.length > 0;
 
   const verifiedRels = resolvedRels.all.filter((r) => r.verification_status === "VERIFIED");
   const hasUnverifiedRels =
     resolvedRels.unverifiedSkus.length > 0 ||
     resolvedRels.all.some((r) => r.verification_status !== "VERIFIED");
 
-  const weightConflict = conflicts.some((c) => c.includes("משקל"));
-  const identityConflict = conflicts.some((c) => c.includes("מק״ט כפול"));
+  const catalogCheckedAt = globalCheckedAt || "קטלוג מילון_לוגיסט חי";
 
+  // Helper for building canonical field records with full provenance & anti-inflation NA rules
+  const applyAuditOverride = (base: CanonicalFieldAuditRecord): CanonicalFieldAuditRecord => {
+    const naJustification = hasValidNaJustification(naJustifications, base.key);
+    if (naJustification) {
+      return {
+        ...base,
+        status: "NOT_APPLICABLE",
+        justification: naJustification,
+        reason: `לא רלוונטי (מוצדק): ${naJustification}`,
+      };
+    }
+    const cloudRec = getEffectiveCloudAuditRecord(cloudDoc, base.key);
+    if (
+      base.status !== "VERIFIED" &&
+      cloudRec &&
+      isFieldOfficiallyVerifiedInCloud(cloudRec, brandHintForUrls)
+    ) {
+      return {
+        ...base,
+        value: (cloudRec.value || base.value || base.possibleCandidate || "").trim(),
+        status: "VERIFIED",
+        source: cloudRec.source || verifiedSourceDomain || "מקור יצרן רשמי",
+        ...(cloudRec.sourceUrl ? { sourceUrl: cloudRec.sourceUrl } : {}),
+        sourceType: cloudRec.sourceType || "official_manufacturer",
+        checkedAt: cloudRec.checkedAt || globalCheckedAt,
+        reason: cloudRec.reason || "אומת בחיפוש ממוקד מול מקור יצרן רשמי",
+      };
+    }
+    return base;
+  };
+
+  const officialPageCheck = isOfficialManufacturerSource(
+    officialProductPageCandidate,
+    brandHintForUrls,
+  );
+  const officialTdsCheck = isOfficialManufacturerSource(techDocUrl, brandHintForUrls);
+  const isPdfUrl = /\.pdf(\?|$)/i.test(techDocUrl) || /tds|datasheet|מפרט/i.test(techDocUrl);
+
+  const auditFields: CanonicalFieldAuditRecord[] = [
+    applyAuditOverride({
+      key: "full_product_name",
+      label: "1. שם מוצר מלא",
+      group: "catalog",
+      value: (product.name || "").trim(),
+      status: product.name && product.name.trim() ? "VERIFIED" : "MISSING",
+      source: "מילון_לוגיסט (Google Sheets)",
+      sourceType: product.name?.trim() ? "catalog_erp" : "none",
+      checkedAt: catalogCheckedAt,
+      reason: product.name?.trim() ? "שם מוצר רשמי מזוהה מתוך מילון_לוגיסט" : "חסר שם מוצר בקטלוג",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "internal_sku",
+      label: '2. מק"ט פנימי',
+      group: "catalog",
+      value: (product.sku || "").trim(),
+      status: identityConflict ? "CONFLICT" : product.sku?.trim() ? "VERIFIED" : "MISSING",
+      source: "מילון_לוגיסט (Google Sheets)",
+      sourceType: product.sku?.trim() ? "catalog_erp" : "none",
+      checkedAt: catalogCheckedAt,
+      reason: identityConflict
+        ? `מק"ט כפול בקטלוג (${product.sku})`
+        : product.sku?.trim()
+          ? 'מק"ט פנימי מאומת במילון_לוגיסט'
+          : 'חסר מק"ט',
+      searchable: false,
+    }),
+    applyAuditOverride({
+      key: "logistic_category",
+      label: "3. קטגוריה לוגיסטית",
+      group: "catalog",
+      value: (product.category || "").trim(),
+      status: product.category && product.category.trim() ? "VERIFIED" : "MISSING",
+      source: "מילון_לוגיסט (Google Sheets)",
+      sourceType: product.category?.trim() ? "catalog_erp" : "none",
+      checkedAt: catalogCheckedAt,
+      reason: product.category?.trim() ? "קטגוריה מוגדרת במילון_לוגיסט" : "חסרה קטגוריה לוגיסטית",
+      searchable: false,
+    }),
+    applyAuditOverride({
+      key: "unit_of_measure",
+      label: "4. יחידת מידה",
+      group: "catalog",
+      value: (product.unitLabel || "").trim(),
+      status: hasUnit ? "VERIFIED" : "MISSING",
+      source: "מילון_לוגיסט (Google Sheets)",
+      sourceType: hasUnit ? "catalog_erp" : "none",
+      checkedAt: catalogCheckedAt,
+      reason: hasUnit ? `יחידת מכירה: ${product.unitLabel}` : "חסרה יחידת מידה",
+      searchable: false,
+    }),
+    applyAuditOverride({
+      key: "unit_weight_logistics",
+      label: "5. משקל יחידה וחישוב 5 טון",
+      group: "catalog",
+      value: hasWeight ? `${effectiveWeight} ק"ג` : "",
+      status: weightConflict ? "CONFLICT" : hasWeight ? "VERIFIED" : "MISSING",
+      source: "מילון_לוגיסט (Google Sheets)",
+      sourceType: hasWeight ? "catalog_erp" : "none",
+      checkedAt: catalogCheckedAt,
+      reason: weightConflict
+        ? "קיימת סתירה או ערך שגוי במשקל"
+        : hasWeight
+          ? fiveTonLogistics.note
+          : fiveTonLogistics.errorReason || 'חסר משקל יחידה בק"ג',
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "commercial_alt_name",
+      label: "6. שם מוצר מסחרי חלופי / קוד דגם",
+      group: "manufacturer",
+      value: verifiedManufacturer && cloudAltName ? cloudAltName : "",
+      ...(candidateAltName ? { possibleCandidate: candidateAltName } : {}),
+      status:
+        hasVerifiedManufacturerField && Boolean(cloudAltName)
+          ? "VERIFIED"
+          : candidateAltName
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        hasVerifiedManufacturerField && cloudAltName
+          ? verifiedSourceDomain || "דף יצרן רשמי"
+          : candidateAltName
+            ? "טקסט מילון_לוגיסט (לא מאומת)"
+            : "טרם אותר",
+      sourceType:
+        hasVerifiedManufacturerField && cloudAltName
+          ? "official_manufacturer"
+          : candidateAltName
+            ? "unverified_text"
+            : "none",
+      checkedAt: altAuditRec?.checkedAt || globalCheckedAt || "טרם נבדק מול יצרן",
+      reason:
+        hasVerifiedManufacturerField && cloudAltName
+          ? `שם/דגם מסחרי מאומת: ${cloudAltName}`
+          : candidateAltName
+            ? `מופיע שם/קוד מסחרי משוער ("${candidateAltName}") — טרם אומת רשמית`
+            : "חסר שם מסחרי חלופי או קוד יצרן מאומת",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "manufacturer",
+      label: "7. יצרן מאומת",
+      group: "manufacturer",
+      value: verifiedManufacturer,
+      ...(possibleManufacturer ? { possibleCandidate: possibleManufacturer } : {}),
+      status: verifiedManufacturer ? "VERIFIED" : possibleManufacturer ? "UNVERIFIED" : "MISSING",
+      source: verifiedManufacturer
+        ? mfgAuditRec?.source || verifiedSourceDomain || "אתר יצרן רשמי"
+        : possibleManufacturer
+          ? "התאמת שם/טקסט בקטלוג (לא מאומת)"
+          : "חסר מקור",
+      ...(mfgAuditRec?.sourceUrl
+        ? { sourceUrl: mfgAuditRec.sourceUrl }
+        : cloudOfficialPageUrl
+          ? { sourceUrl: cloudOfficialPageUrl }
+          : {}),
+      sourceType: verifiedManufacturer
+        ? "official_manufacturer"
+        : possibleManufacturer
+          ? "unverified_text"
+          : "none",
+      checkedAt: mfgAuditRec?.checkedAt || globalCheckedAt || "טרם אומת מול יצרן",
+      reason: verifiedManufacturer
+        ? `יצרן מאומת (${verifiedManufacturer}) עם מקור רשמי`
+        : possibleManufacturer
+          ? `זוהה יצרן אפשרי "${possibleManufacturer}" — אין להסיק יצרן ללא אימות רשמי`
+          : "חסר זיהוי יצרן ומקור יצרן רשמי",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "official_product_page",
+      label: "8. דף מוצר רשמי",
+      group: "manufacturer",
+      value:
+        hasVerifiedCloudDoc && cloudOfficialPageUrl
+          ? cloudOfficialPageUrl
+          : isFieldOfficiallyVerifiedInCloud(pageAuditRec, brandHintForUrls)
+            ? pageAuditRec?.value || ""
+            : "",
+      ...(officialProductPageCandidate ? { possibleCandidate: officialProductPageCandidate } : {}),
+      status:
+        (hasVerifiedCloudDoc && officialPageCheck.isOfficial) ||
+        isFieldOfficiallyVerifiedInCloud(pageAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : officialProductPageCandidate
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        hasVerifiedCloudDoc && officialPageCheck.isOfficial
+          ? officialPageCheck.domain
+          : officialProductPageCandidate
+            ? officialPageCheck.domain || "קישור לא מאומת"
+            : "חסר קישור",
+      ...(officialProductPageCandidate ? { sourceUrl: officialProductPageCandidate } : {}),
+      sourceType:
+        hasVerifiedCloudDoc && officialPageCheck.isOfficial
+          ? "official_manufacturer"
+          : officialProductPageCandidate
+            ? officialPageCheck.sourceType
+            : "none",
+      checkedAt: pageAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        hasVerifiedCloudDoc && officialPageCheck.isOfficial
+          ? `דף מוצר רשמי מאומת (${officialPageCheck.domain})`
+          : officialProductPageCandidate
+            ? `${officialPageCheck.reason} — ממתין לאימות יצרן מלא`
+            : "חסר קישור לדף מוצר רשמי באתר היצרן",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "technical_sheet_pdf",
+      label: "9. מפרט טכני PDF (TDS)",
+      group: "technical",
+      value:
+        (hasVerifiedCloudDoc && officialTdsCheck.isOfficial && isPdfUrl ? techDocUrl : "") ||
+        (isFieldOfficiallyVerifiedInCloud(tdsAuditRec, brandHintForUrls)
+          ? tdsAuditRec?.value || ""
+          : ""),
+      ...(techDocUrl ? { possibleCandidate: techDocUrl } : {}),
+      status:
+        (hasVerifiedCloudDoc && officialTdsCheck.isOfficial && isPdfUrl) ||
+        isFieldOfficiallyVerifiedInCloud(tdsAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : techDocUrl
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        hasVerifiedCloudDoc && officialTdsCheck.isOfficial
+          ? officialTdsCheck.domain
+          : techDocUrl
+            ? officialTdsCheck.domain || "קישור לא מאומת"
+            : "חסר PDF",
+      ...(techDocUrl ? { sourceUrl: techDocUrl } : {}),
+      sourceType:
+        hasVerifiedCloudDoc && officialTdsCheck.isOfficial && isPdfUrl
+          ? "official_manufacturer"
+          : techDocUrl
+            ? officialTdsCheck.sourceType
+            : "none",
+      checkedAt: tdsAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        hasVerifiedCloudDoc && officialTdsCheck.isOfficial && isPdfUrl
+          ? `קובץ מפרט טכני רשמי מאומת (${officialTdsCheck.domain})`
+          : techDocUrl
+            ? "קיים קישור טכני — אינו מאומת כ-PDF רשמי של היצרן עבור מק״ט זה"
+            : "חסר דף נתונים טכניים PDF מאומת",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "israeli_standard",
+      label: "10. תקן ישראלי / בינלאומי",
+      group: "technical",
+      value:
+        isVerifiedSource && candidateStandard
+          ? candidateStandard
+          : isFieldOfficiallyVerifiedInCloud(stdAuditRec, brandHintForUrls)
+            ? stdAuditRec?.value || ""
+            : "",
+      ...(candidateStandard ? { possibleCandidate: candidateStandard } : {}),
+      status:
+        (isVerifiedSource && Boolean(candidateStandard)) ||
+        isFieldOfficiallyVerifiedInCloud(stdAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : candidateStandard
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        isVerifiedSource && candidateStandard
+          ? verifiedSourceDomain || "דף יצרן רשמי"
+          : candidateStandard
+            ? "טקסט מילון_לוגיסט (לא מאומת)"
+            : "חסר תקן",
+      sourceType:
+        isVerifiedSource && candidateStandard
+          ? "official_manufacturer"
+          : candidateStandard
+            ? "unverified_text"
+            : "none",
+      checkedAt: stdAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        isVerifiedSource && candidateStandard
+          ? `תקן מאומת מול מקור יצרן: ${candidateStandard}`
+          : candidateStandard
+            ? `מוזכר תקן בטקסט ("${candidateStandard}") — אסור להציג תקן ללא התאמה רשמית למוצר`
+            : "חסר תקן ישראלי מאומת למוצר",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "coverage_and_mix",
+      label: "11. כושר כיסוי, עובי ויחס ערבוב",
+      group: "technical",
+      value:
+        isVerifiedSource && hasCoverageOrRatio
+          ? (product.coverageNote || product.mixRatio || "קיים מפרט כיסוי וערבוב מאומת").trim()
+          : isFieldOfficiallyVerifiedInCloud(covAuditRec, brandHintForUrls)
+            ? covAuditRec?.value || ""
+            : "",
+      ...(hasCoverageOrRatio
+        ? { possibleCandidate: product.coverageNote || product.mixRatio || "קיים בטקסט הקטלוג" }
+        : {}),
+      status:
+        (isVerifiedSource && hasCoverageOrRatio) ||
+        isFieldOfficiallyVerifiedInCloud(covAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : hasCoverageOrRatio
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        isVerifiedSource && hasCoverageOrRatio
+          ? verifiedSourceDomain || "דף יצרן רשמי"
+          : hasCoverageOrRatio
+            ? "טקסט מילון_לוגיסט (לא מאומת)"
+            : "חסר נתון",
+      sourceType:
+        isVerifiedSource && hasCoverageOrRatio
+          ? "official_manufacturer"
+          : hasCoverageOrRatio
+            ? "unverified_text"
+            : "none",
+      checkedAt: covAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        isVerifiedSource && hasCoverageOrRatio
+          ? "נתוני כיסוי, עובי וערבוב אומתו מול היצרן"
+          : hasCoverageOrRatio
+            ? "נתוני כיסוי/ערבוב קיימים בטקסט — טרם אומתו מדף יצרן רשמי"
+            : "חסרים נתוני כושר כיסוי ויחס ערבוב",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "application_guide",
+      label: "12. הוראות יישום והכנת תשתית",
+      group: "technical",
+      value:
+        isVerifiedSource && hasApplication
+          ? (product.applicationMethod || "הוראות יישום והכנת תשתית מאומתות").trim()
+          : isFieldOfficiallyVerifiedInCloud(appAuditRec, brandHintForUrls)
+            ? appAuditRec?.value || ""
+            : "",
+      ...(hasApplication
+        ? { possibleCandidate: product.applicationMethod || "טקסט יישום קיים במילון" }
+        : {}),
+      status:
+        (isVerifiedSource && hasApplication) ||
+        isFieldOfficiallyVerifiedInCloud(appAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : hasApplication
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        isVerifiedSource && hasApplication
+          ? verifiedSourceDomain || "דף יצרן רשמי"
+          : hasApplication
+            ? "טקסט מילון_לוגיסט (לא מאומת)"
+            : "חסר מידע",
+      sourceType:
+        isVerifiedSource && hasApplication
+          ? "official_manufacturer"
+          : hasApplication
+            ? "unverified_text"
+            : "none",
+      checkedAt: appAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        isVerifiedSource && hasApplication
+          ? "הוראות יישום והכנת תשתית מאומתות"
+          : hasApplication
+            ? "טקסט יישום קיים ללא מקור יצרן רשמי מאומת"
+            : "חסרות הוראות יישום והכנת תשתית",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "safety_and_limits",
+      label: "13. אזהרות בטיחות והגבלות שימוש",
+      group: "technical",
+      value:
+        isVerifiedSource && hasCriticalSafety
+          ? cloudDoc?.salesEngine?.contraindications?.join(" · ") || "אזהרות והגבלות מאומתות"
+          : isFieldOfficiallyVerifiedInCloud(safAuditRec, brandHintForUrls)
+            ? safAuditRec?.value || ""
+            : "",
+      ...(hasCriticalSafety ? { possibleCandidate: "אזהרות קיימות בטקסט הקטלוג" } : {}),
+      status:
+        (isVerifiedSource && hasCriticalSafety) ||
+        isFieldOfficiallyVerifiedInCloud(safAuditRec, brandHintForUrls)
+          ? "VERIFIED"
+          : hasCriticalSafety
+            ? "UNVERIFIED"
+            : "MISSING",
+      source:
+        isVerifiedSource && hasCriticalSafety
+          ? verifiedSourceDomain || "דף יצרן רשמי"
+          : hasCriticalSafety
+            ? "טקסט מילון_לוגיסט (לא מאומת)"
+            : "חסר מידע",
+      sourceType:
+        isVerifiedSource && hasCriticalSafety
+          ? "official_manufacturer"
+          : hasCriticalSafety
+            ? "unverified_text"
+            : "none",
+      checkedAt: safAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        isVerifiedSource && hasCriticalSafety
+          ? "אזהרות בטיחות והגבלות אומתו מול מקור יצרן"
+          : hasCriticalSafety
+            ? "קיימות אזהרות בטקסט — טרם אומתו מול הוראות יצרן"
+            : "חסרות אזהרות בטיחות והגבלות יישום",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "product_relationships",
+      label: "14. מוצרי חובה ומשלימים",
+      group: "relationships",
+      value:
+        resolvedRels.all.length > 0 && !hasUnverifiedRels && verifiedRels.length > 0
+          ? `${resolvedRels.required.length} חובה · ${resolvedRels.complementary.length} משלימים`
+          : isFieldOfficiallyVerifiedInCloud(relAuditRec, brandHintForUrls)
+            ? relAuditRec?.value || ""
+            : "",
+      ...(resolvedRels.all.length > 0
+        ? {
+            possibleCandidate: `${resolvedRels.required.length} חובה · ${resolvedRels.complementary.length} משלימים (ללא מקור יצרן מאומת)`,
+          }
+        : {}),
+      status:
+        resolvedRels.unverifiedSkus.length > 0
+          ? "CONFLICT"
+          : (resolvedRels.all.length > 0 && !hasUnverifiedRels && verifiedRels.length > 0) ||
+              isFieldOfficiallyVerifiedInCloud(relAuditRec, brandHintForUrls)
+            ? "VERIFIED"
+            : resolvedRels.all.length > 0
+              ? "UNVERIFIED"
+              : "MISSING",
+      source:
+        verifiedRels.length > 0 && !hasUnverifiedRels
+          ? verifiedSourceDomain || "מפרט יצרן מאומת + מילון_לוגיסט"
+          : resolvedRels.all.length > 0
+            ? "אזכור טקסטואלי ללא אימות יצרן"
+            : "חסר שיוך",
+      sourceType:
+        verifiedRels.length > 0 && !hasUnverifiedRels
+          ? "official_manufacturer"
+          : resolvedRels.all.length > 0
+            ? "unverified_text"
+            : "none",
+      checkedAt: relAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason:
+        resolvedRels.unverifiedSkus.length > 0
+          ? `מק"טים לא מאומתים בקטלוג: ${resolvedRels.unverifiedSkus.join(", ")}`
+          : resolvedRels.all.length > 0 && !hasUnverifiedRels && verifiedRels.length > 0
+            ? `${verifiedRels.length} קשרי חובה/משלימים מאומתים מול מקור יצרן`
+            : resolvedRels.all.length > 0
+              ? "זוהו מק״טים בטקסט — חובה להציג מקור יצרן שמוכיח את הקשר"
+              : "חסר שיוך מוצרי חובה ומשלימים",
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "product_image",
+      label: "15. תמונת מוצר תואמת",
+      group: "media",
+      value: hasImageVerified ? imgRaw : "",
+      ...(hasImage && !hasImageVerified ? { possibleCandidate: imgRaw } : {}),
+      status: hasImageVerified ? "VERIFIED" : hasImage ? "UNVERIFIED" : "MISSING",
+      source: hasImageVerified
+        ? mediaVerification.image.sourceDomain || "מקור יצרן רשמי"
+        : hasImage
+          ? mediaVerification.image.sourceDomain || "קישור לא מאומת"
+          : "חסרה תמונה",
+      ...(imgRaw ? { sourceUrl: imgRaw } : {}),
+      sourceType: hasImageVerified
+        ? "official_manufacturer"
+        : hasImage
+          ? isOfficialManufacturerSource(imgRaw, brandHintForUrls).sourceType
+          : "none",
+      checkedAt: imgAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason: mediaVerification.image.reason,
+      searchable: true,
+    }),
+    applyAuditOverride({
+      key: "instructional_video",
+      label: "16. סרטון הדרכה רשמי",
+      group: "media",
+      value: hasVideoVerified ? videoRaw : "",
+      ...(hasVideo && !hasVideoVerified ? { possibleCandidate: videoRaw } : {}),
+      status: hasVideoVerified ? "VERIFIED" : hasVideo ? "UNVERIFIED" : "MISSING",
+      source: hasVideoVerified
+        ? mediaVerification.video.sourceDomain || "ערוץ יצרן רשמי"
+        : hasVideo
+          ? mediaVerification.video.sourceDomain || "קישור וידאו לא מאומת"
+          : "חסר סרטון",
+      ...(videoRaw ? { sourceUrl: videoRaw } : {}),
+      sourceType: hasVideoVerified
+        ? "official_manufacturer"
+        : hasVideo
+          ? isOfficialManufacturerSource(videoRaw, brandHintForUrls).sourceType
+          : "none",
+      checkedAt: vidAuditRec?.checkedAt || globalCheckedAt || "טרם אומת",
+      reason: mediaVerification.video.reason,
+      searchable: true,
+    }),
+  ];
+
+  const auditFieldsMap = {} as Record<CanonicalAuditFieldKey, CanonicalFieldAuditRecord>;
+  for (const rec of auditFields) {
+    auditFieldsMap[rec.key] = rec;
+  }
+
+  const totalAuditFields = auditFields.length; // Always 16 — NOT_APPLICABLE NEVER shrinks denominator
+  const verifiedFieldsCount = auditFields.filter((f) => f.status === "VERIFIED").length;
+  const catalogPopulatedCount = auditFields.filter(
+    (f) => Boolean(f.value.trim()) || Boolean(f.possibleCandidate?.trim()),
+  ).length;
+
+  const CATALOG_COMPLETENESS = Math.round((catalogPopulatedCount / totalAuditFields) * 100);
+  const MANUFACTURER_VERIFICATION = Math.round((verifiedFieldsCount / totalAuditFields) * 100);
+  let FINAL_KNOWLEDGE_SCORE = Math.round(
+    0.8 * MANUFACTURER_VERIFICATION +
+      0.2 * Math.min(CATALOG_COMPLETENESS, MANUFACTURER_VERIFICATION),
+  );
+  if (conflicts.length > 0 && FINAL_KNOWLEDGE_SCORE >= 100) {
+    FINAL_KNOWLEDGE_SCORE = 95;
+  }
+
+  // Legacy 9-pillar breakdown kept honest and aligned (never marks NA as earned unless justified; never inflates)
   const rawEvaluations: Array<{
     key: EnrichmentScoreComponentKey;
     label: string;
     weightPct: number;
-    completenessRatio: number; // 0..1 (raw field presence)
-    verifiedRatio: number; // 0..1 (Fix 3: zero credit for unverified text/media!)
+    completenessRatio: number;
+    verifiedRatio: number;
     status: FieldAuditStatus;
     verified: boolean;
     reason: string;
@@ -689,27 +1375,19 @@ export function computeProductMetrics(
       key: "identity",
       label: "1. זיהוי מוצר ויצרן",
       weightPct: 10,
-      completenessRatio: (product.sku && product.name ? 0.5 : 0) + (hasManufacturer ? 0.5 : 0),
+      completenessRatio: (product.sku && product.name ? 0.5 : 0) + (possibleManufacturer ? 0.5 : 0),
       verifiedRatio: identityConflict
         ? 0
-        : (product.sku && product.name ? 0.5 : 0) +
-          (hasManufacturer && (isVerifiedSource || detectedBrand.isPreferred) ? 0.5 : 0),
+        : (product.sku && product.name ? 0.5 : 0) + (verifiedManufacturer ? 0.5 : 0),
       status: identityConflict
         ? "CONFLICT"
-        : !product.sku || !product.name || !hasManufacturer
-          ? "MISSING"
-          : isVerifiedSource || detectedBrand.isPreferred
-            ? "VERIFIED"
-            : "UNVERIFIED",
-      verified:
-        !identityConflict &&
-        Boolean(product.sku && product.name && hasManufacturer) &&
-        (isVerifiedSource || detectedBrand.isPreferred),
-      reason: identityConflict
-        ? "קיימת סתירת זיהוי/מק״ט כפול בקטלוג"
-        : hasManufacturer
-          ? `זוהה יצרן (${resolvedManufacturer})`
-          : "חסר זיהוי יצרן מאומת",
+        : verifiedManufacturer && product.sku && product.name
+          ? "VERIFIED"
+          : possibleManufacturer
+            ? "UNVERIFIED"
+            : "MISSING",
+      verified: !identityConflict && Boolean(product.sku && product.name && verifiedManufacturer),
+      reason: auditFieldsMap.manufacturer.reason,
     },
     {
       key: "weight_unit",
@@ -719,11 +1397,7 @@ export function computeProductMetrics(
       verifiedRatio: weightConflict ? 0 : (hasWeight ? 0.7 : 0) + (hasUnit ? 0.3 : 0),
       status: weightConflict ? "CONFLICT" : !hasWeight || !hasUnit ? "MISSING" : "VERIFIED",
       verified: !weightConflict && hasWeight && hasUnit,
-      reason: weightConflict
-        ? "קיימת סתירה או ערך שגוי במשקל היחידה"
-        : hasWeight
-          ? `${effectiveWeight} ק״ג ליחידת ${product.unitLabel || "מידה"}`
-          : fiveTonLogistics.errorReason || "חסר משקל יח׳ בק״ג",
+      reason: auditFieldsMap.unit_weight_logistics.reason,
     },
     {
       key: "technical_std",
@@ -731,21 +1405,21 @@ export function computeProductMetrics(
       weightPct: 20,
       completenessRatio:
         (hasSpec ? 0.5 : 0) + (hasSafetyOrStandard ? 0.25 : 0) + (hasCoverageOrRatio ? 0.25 : 0),
-      // Fix 3: Do NOT award points for unverified text alone!
-      verifiedRatio: isVerifiedSource
-        ? (hasSpec ? 0.5 : 0) + (hasSafetyOrStandard ? 0.25 : 0) + (hasCoverageOrRatio ? 0.25 : 0)
-        : 0,
-      status: !hasSpec
-        ? "MISSING"
-        : isVerifiedSource && hasSafetyOrStandard && hasCoverageOrRatio
+      verifiedRatio:
+        (auditFieldsMap.technical_sheet_pdf.status === "VERIFIED" ? 0.4 : 0) +
+        (auditFieldsMap.israeli_standard.status === "VERIFIED" ? 0.3 : 0) +
+        (auditFieldsMap.coverage_and_mix.status === "VERIFIED" ? 0.3 : 0),
+      status:
+        auditFieldsMap.israeli_standard.status === "VERIFIED" &&
+        auditFieldsMap.coverage_and_mix.status === "VERIFIED"
           ? "VERIFIED"
-          : "UNVERIFIED",
-      verified: hasSpec && hasSafetyOrStandard && hasCoverageOrRatio && isVerifiedSource,
-      reason: hasSpec
-        ? isVerifiedSource
-          ? "מפרט ותקן מאומתים מול מקור יצרן רשמי"
-          : "טקסט קיים ללא מקור יצרן רשמי (לא מקנה ניקוד אימות)"
-        : "חסר מפרט טכני / תקן ישראלי",
+          : hasSpec || candidateStandard || hasCoverageOrRatio
+            ? "UNVERIFIED"
+            : "MISSING",
+      verified:
+        auditFieldsMap.israeli_standard.status === "VERIFIED" &&
+        auditFieldsMap.coverage_and_mix.status === "VERIFIED",
+      reason: auditFieldsMap.israeli_standard.reason,
     },
     {
       key: "surface_application",
@@ -753,32 +1427,20 @@ export function computeProductMetrics(
       weightPct: 15,
       completenessRatio:
         (hasApplication ? 0.65 : 0) + (/הכנה|תשתית|חובה_לפני|פריימר/.test(combined) ? 0.35 : 0),
-      verifiedRatio: isVerifiedSource
-        ? (hasApplication ? 0.65 : 0) + (/הכנה|תשתית|חובה_לפני|פריימר/.test(combined) ? 0.35 : 0)
-        : 0,
-      status: !hasApplication ? "MISSING" : isVerifiedSource ? "VERIFIED" : "UNVERIFIED",
-      verified: hasApplication && isVerifiedSource,
-      reason: hasApplication
-        ? isVerifiedSource
-          ? "הוראות הכנת תשתית ויישום מאומתות"
-          : "טקסט יישום קיים ללא מקור יצרן מאומת"
-        : "חסרות הוראות הכנת תשתית ויישום",
+      verifiedRatio: auditFieldsMap.application_guide.status === "VERIFIED" ? 1 : 0,
+      status: auditFieldsMap.application_guide.status,
+      verified: auditFieldsMap.application_guide.status === "VERIFIED",
+      reason: auditFieldsMap.application_guide.reason,
     },
     {
       key: "safety_limits",
       label: "5. בטיחות והגבלות",
       weightPct: 10,
       completenessRatio: (hasCriticalSafety ? 0.7 : 0) + (hasSafetyOrStandard ? 0.3 : 0),
-      verifiedRatio: isVerifiedSource
-        ? (hasCriticalSafety ? 0.7 : 0) + (hasSafetyOrStandard ? 0.3 : 0)
-        : 0,
-      status: !hasCriticalSafety ? "MISSING" : isVerifiedSource ? "VERIFIED" : "UNVERIFIED",
-      verified: hasCriticalSafety && isVerifiedSource,
-      reason: hasCriticalSafety
-        ? isVerifiedSource
-          ? "קיימות אזהרות והגבלות שימוש מאומתות"
-          : "אזהרות בטיחות ללא אימות מקור יצרן"
-        : "חסרות אזהרות בטיחות והגבלות יישום",
+      verifiedRatio: auditFieldsMap.safety_and_limits.status === "VERIFIED" ? 1 : 0,
+      status: auditFieldsMap.safety_and_limits.status,
+      verified: auditFieldsMap.safety_and_limits.status === "VERIFIED",
+      reason: auditFieldsMap.safety_and_limits.reason,
     },
     {
       key: "relationships",
@@ -790,54 +1452,35 @@ export function computeProductMetrics(
         resolvedRels.all.length === 0 || verifiedRels.length === 0
           ? 0
           : verifiedRels.length / (resolvedRels.all.length + resolvedRels.unverifiedSkus.length),
-      status:
-        resolvedRels.unverifiedSkus.length > 0
-          ? "CONFLICT"
-          : resolvedRels.all.length === 0
-            ? "MISSING"
-            : hasUnverifiedRels
-              ? "UNVERIFIED"
-              : "VERIFIED",
-      verified: resolvedRels.all.length > 0 && !hasUnverifiedRels && verifiedRels.length > 0,
-      reason:
-        resolvedRels.unverifiedSkus.length > 0
-          ? `זוהו מק״טים שלא קיימים באינדקס: ${resolvedRels.unverifiedSkus.join(", ")}`
-          : resolvedRels.all.length > 0
-            ? `${resolvedRels.required.length} חובה · ${resolvedRels.complementary.length} משלימים (${verifiedRels.length} מאומתים)`
-            : "חסר שיוך מוצרים משלימים/חובה מאומתים",
+      status: auditFieldsMap.product_relationships.status,
+      verified: auditFieldsMap.product_relationships.status === "VERIFIED",
+      reason: auditFieldsMap.product_relationships.reason,
     },
     {
       key: "sources_verification",
       label: "7. מקורות ואימות",
       weightPct: 10,
       completenessRatio:
-        (hasOfficialManufacturerSource ? 0.65 : 0) +
-        (groundedOfficialUrls.length > 0 ? 0.2 : 0) +
-        (isVerifiedSource ? 0.15 : 0),
+        (hasOfficialManufacturerSource ? 0.65 : hasManufacturerSource ? 0.3 : 0) +
+        (isVerifiedSource ? 0.35 : 0),
       verifiedRatio:
-        (hasOfficialManufacturerSource ? 0.65 : 0) +
-        (groundedOfficialUrls.length > 0 ? 0.2 : 0) +
-        (isVerifiedSource ? 0.15 : 0),
-      status: !hasManufacturerSource
-        ? "MISSING"
-        : hasOfficialManufacturerSource && isVerifiedSource
+        (auditFieldsMap.official_product_page.status === "VERIFIED" ? 0.5 : 0) +
+        (auditFieldsMap.technical_sheet_pdf.status === "VERIFIED" ? 0.3 : 0) +
+        (isVerifiedSource ? 0.2 : 0),
+      status:
+        auditFieldsMap.official_product_page.status === "VERIFIED" && isVerifiedSource
           ? "VERIFIED"
-          : "UNVERIFIED",
-      verified: isVerifiedSource && hasOfficialManufacturerSource,
-      reason: hasOfficialManufacturerSource
-        ? isVerifiedSource
-          ? `מקור יצרן רשמי מאומת (${sourceDomain})`
-          : `מקור רשמי (${sourceDomain}) — ממתין לאישור`
-        : hasManufacturerSource
-          ? `קישור (${sourceDomain}) אינו מקור יצרן רשמי`
-          : "חסר מקור יצרן רשמי",
+          : hasManufacturerSource
+            ? "UNVERIFIED"
+            : "MISSING",
+      verified: auditFieldsMap.official_product_page.status === "VERIFIED" && isVerifiedSource,
+      reason: auditFieldsMap.official_product_page.reason,
     },
     {
       key: "media",
       label: "8. תמונה וסרטון הדרכה",
       weightPct: 5,
       completenessRatio: (hasImage ? 0.5 : 0) + (hasVideo ? 0.5 : 0),
-      // Fix 4: NEVER award verified media points for unofficial/unverified URLs!
       verifiedRatio: (hasImageVerified ? 0.5 : 0) + (hasVideoVerified ? 0.5 : 0),
       status:
         !hasImage && !hasVideo
@@ -846,12 +1489,7 @@ export function computeProductMetrics(
             ? "VERIFIED"
             : "UNVERIFIED",
       verified: hasImageVerified && hasVideoVerified,
-      reason:
-        hasImageVerified && hasVideoVerified
-          ? "תמונה וסרטון מאומתים ממקור יצרן"
-          : hasImage || hasVideo
-            ? `${mediaVerification.image.reason} · ${mediaVerification.video.reason}`
-            : "חסרים תמונה וסרטון הדרכה",
+      reason: `${mediaVerification.image.reason} · ${mediaVerification.video.reason}`,
     },
     {
       key: "sales_slang",
@@ -886,33 +1524,30 @@ export function computeProductMetrics(
     },
   ];
 
-  let applicableWeightTotal = 0;
-  let earnedWeightTotal = 0;
-  let completenessWeightSum = 0;
-  let allApplicableVerified = true;
-  let allApplicableComplete = true;
-
   const fieldStatuses = {} as Record<EnrichmentScoreComponentKey, FieldStatusRecord>;
+  let allApplicableVerified = true;
 
   const components: WeightedScoreComponent[] = rawEvaluations.map((ev) => {
-    const applicable = !naSet.has(ev.key);
+    const naJustification = hasValidNaJustification(naJustifications, ev.key);
     const completenessPct = Math.round(ev.completenessRatio * 100);
-    if (!applicable) {
+    if (naJustification) {
       fieldStatuses[ev.key] = {
         status: "NOT_APPLICABLE",
         label: ev.label,
-        reason: "סומן כ-NOT_APPLICABLE (לא רלוונטי למוצר)",
+        reason: `לא רלוונטי (מוצדק): ${naJustification}`,
+        justification: naJustification,
       };
       return {
         key: ev.key,
         label: ev.label,
         weightPct: ev.weightPct,
-        earnedPct: ev.weightPct,
-        completenessPct: 100,
-        verified: true,
+        earnedPct: 0, // NOT_APPLICABLE never inflates earned score
+        completenessPct,
+        verified: false,
         applicable: false,
         status: "NOT_APPLICABLE",
-        reason: "סומן כ-NOT_APPLICABLE (לא רלוונטי למוצר)",
+        reason: `לא רלוונטי (מוצדק): ${naJustification}`,
+        justification: naJustification,
       };
     }
 
@@ -922,16 +1557,9 @@ export function computeProductMetrics(
       reason: ev.reason,
     };
 
-    applicableWeightTotal += ev.weightPct;
     const earnedPct = Number(
       (ev.weightPct * Math.min(1, Math.max(0, ev.verifiedRatio))).toFixed(2),
     );
-    earnedWeightTotal += earnedPct;
-    completenessWeightSum += ev.weightPct * ev.completenessRatio;
-
-    if (completenessPct < 100 || ev.status === "MISSING" || ev.status === "CONFLICT") {
-      allApplicableComplete = false;
-    }
     if (!ev.verified || ev.status !== "VERIFIED") {
       allApplicableVerified = false;
     }
@@ -949,22 +1577,16 @@ export function computeProductMetrics(
     };
   });
 
-  const completenessScore =
-    applicableWeightTotal > 0
-      ? Math.round((completenessWeightSum / applicableWeightTotal) * 100)
-      : 100;
-
-  // Source Verification Score: ONLY points for actual official manufacturer domains & grounded official URLs
+  const completenessScore = CATALOG_COMPLETENESS;
   const sourceVerificationScore = Math.round(
-    (hasOfficialManufacturerSource ? 55 : 0) +
-      (groundedOfficialUrls.length > 0 ? 25 : 0) +
-      (isVerifiedSource ? 20 : 0),
+    (auditFieldsMap.manufacturer.status === "VERIFIED" ? 30 : 0) +
+      (auditFieldsMap.official_product_page.status === "VERIFIED" ? 35 : 0) +
+      (auditFieldsMap.technical_sheet_pdf.status === "VERIFIED" ? 20 : 0) +
+      (isVerifiedSource ? 15 : 0),
   );
 
-  // Relationship Score: zero points when unverified or missing-catalog SKUs exist
-  const productRelationshipScore = naSet.has("relationships")
-    ? 100
-    : resolvedRels.all.length === 0 || verifiedRels.length === 0
+  const productRelationshipScore =
+    resolvedRels.all.length === 0 || verifiedRels.length === 0
       ? 0
       : Math.max(
           0,
@@ -979,29 +1601,15 @@ export function computeProductMetrics(
           ),
         );
 
-  let finalKnowledgeScore =
-    applicableWeightTotal > 0 ? Math.round((earnedWeightTotal / applicableWeightTotal) * 100) : 0;
-
-  // Hard rule (Fix 3): 100% ONLY when all applicable fields are complete AND VERIFIED, with zero conflicts!
-  const hasAnyMissingOrUnverifiedOrConflict = Object.values(fieldStatuses).some(
-    (f) => f.status === "MISSING" || f.status === "UNVERIFIED" || f.status === "CONFLICT",
-  );
-  if (
-    (!allApplicableComplete ||
-      !allApplicableVerified ||
-      hasAnyMissingOrUnverifiedOrConflict ||
-      verificationStatus !== "VERIFIED" ||
-      conflicts.length > 0) &&
-    finalKnowledgeScore >= 100
-  ) {
-    finalKnowledgeScore = 95;
-  }
+  const finalKnowledgeScore = FINAL_KNOWLEDGE_SCORE;
+  const manufacturerVerificationScore = MANUFACTURER_VERIFICATION;
+  const catalogCompletenessScore = CATALOG_COMPLETENESS;
 
   // Legacy 5x20 compatibility breakdown
   const weightScore = hasWeight ? 20 : 0;
   let applicationScore = 0;
-  if (hasApplication && isVerifiedSource) applicationScore += 10;
-  if (hasSafetyOrStandard && isVerifiedSource) applicationScore += 10;
+  if (auditFieldsMap.application_guide.status === "VERIFIED") applicationScore += 10;
+  if (auditFieldsMap.israeli_standard.status === "VERIFIED") applicationScore += 10;
   let slangAndCompScore = 0;
   if (hasHebrewSlang && isVerifiedSource) slangAndCompScore += 7;
   if (hasArabicKeywords && isVerifiedSource) slangAndCompScore += 6;
@@ -1010,30 +1618,30 @@ export function computeProductMetrics(
   if (hasImageVerified) mediaScore += 12;
   if (hasVideoVerified) mediaScore += 8;
   let specScore = 0;
-  if (hasSpec && isVerifiedSource) specScore += 10;
-  if (/כיסוי|צריכה|מ["״']?ר/.test(combined) && isVerifiedSource) specScore += 5;
-  if (/עובי|דילול|ערבוב|יחס|ייבוש|תקן|ת["״']?י/.test(combined) && isVerifiedSource) specScore += 5;
+  if (auditFieldsMap.technical_sheet_pdf.status === "VERIFIED") specScore += 10;
+  if (auditFieldsMap.coverage_and_mix.status === "VERIFIED") specScore += 5;
+  if (auditFieldsMap.israeli_standard.status === "VERIFIED") specScore += 5;
 
   const missingGaps: GapType[] = [];
-  if (!hasWeight && !naSet.has("weight_unit")) missingGaps.push("weight");
-  if (!hasApplication && !naSet.has("surface_application")) missingGaps.push("application");
-  if ((!hasHebrewSlang || !hasArabicKeywords) && !naSet.has("sales_slang"))
-    missingGaps.push("slang");
-  if (!hasImage && !naSet.has("media")) missingGaps.push("image");
-  if (!hasVideo && !naSet.has("media")) missingGaps.push("video");
-  if (!hasSpec && !naSet.has("technical_std")) missingGaps.push("spec");
+  if (!hasWeight) missingGaps.push("weight");
+  if (auditFieldsMap.application_guide.status !== "VERIFIED") missingGaps.push("application");
+  if (!hasHebrewSlang || !hasArabicKeywords) missingGaps.push("slang");
+  if (!hasImageVerified) missingGaps.push("image");
+  if (!hasVideoVerified) missingGaps.push("video");
+  if (
+    auditFieldsMap.technical_sheet_pdf.status !== "VERIFIED" ||
+    auditFieldsMap.israeli_standard.status !== "VERIFIED"
+  ) {
+    missingGaps.push("spec");
+  }
 
-  const gapLabels: string[] = [];
-  if (!hasOfficialManufacturerSource && !naSet.has("sources_verification"))
-    gapLabels.push("חסר מקור יצרן רשמי");
-  if (!hasSpec && !naSet.has("technical_std")) gapLabels.push("חסר מפרט טכני");
-  if (!hasApplication && !naSet.has("surface_application")) gapLabels.push("חסר יישום");
-  if (!hasWeight && !naSet.has("weight_unit")) gapLabels.push("חסר משקל");
-  if (resolvedRels.all.length === 0 && !naSet.has("relationships")) gapLabels.push("חסרים משלימים");
-  if (!hasImageVerified && !naSet.has("media"))
-    gapLabels.push(hasImage ? "תמונה לא מאומתת" : "חסרה תמונה");
-  if (!hasVideoVerified && !naSet.has("media"))
-    gapLabels.push(hasVideo ? "סרטון לא מאומת" : "חסר סרטון");
+  const gapLabels: string[] = auditFields
+    .filter((f) => f.status === "MISSING" || f.status === "UNVERIFIED" || f.status === "CONFLICT")
+    .slice(0, 6)
+    .map(
+      (f) =>
+        `${f.label.replace(/^\d+\.\s*/, "")}: ${f.status === "MISSING" ? "חסר" : f.status === "CONFLICT" ? "סתירה" : "לא מאומת"}`,
+    );
 
   const verifiedComplementary = resolvedRels.all.map((rel) => ({
     sku: rel.related_sku,
@@ -1063,11 +1671,28 @@ export function computeProductMetrics(
 
   return {
     score: finalKnowledgeScore,
+    CATALOG_COMPLETENESS,
+    MANUFACTURER_VERIFICATION,
+    FINAL_KNOWLEDGE_SCORE,
+    catalogCompletenessScore,
+    manufacturerVerificationScore,
+    verifiedFieldsCount,
+    totalAuditFields,
     completenessScore,
     sourceVerificationScore,
     productRelationshipScore,
     finalKnowledgeScore,
+    ...(possibleManufacturer ? { possibleManufacturer } : {}),
+    ...(verifiedManufacturer ? { verifiedManufacturer } : {}),
+    ...(candidateAltName ? { commercialAltName: candidateAltName } : {}),
+    auditFields,
+    auditFieldsMap,
     weighted: {
+      CATALOG_COMPLETENESS,
+      MANUFACTURER_VERIFICATION,
+      FINAL_KNOWLEDGE_SCORE,
+      verifiedFieldsCount,
+      totalAuditFields,
       completenessScore,
       sourceReliabilityScore: sourceVerificationScore,
       sourceVerificationScore,
@@ -1124,10 +1749,15 @@ export function computeProductMetrics(
       videoUrl: hasVideo ? videoRaw : "",
       technicalSheetUrl: techDocUrl,
       installationGuideUrl: guideUrl,
-      sourceDomain,
-      verifiedAt: isVerifiedSource
-        ? cloudDoc?.mediaAndDocs.verifiedAt || cloudDoc?.lastVerifiedAt || ""
-        : "",
+      sourceDomain: verifiedSourceDomain,
+      verifiedAt: isVerifiedSource ? globalCheckedAt : "",
+      ...(officialProductPageCandidate
+        ? { officialProductPageUrl: officialProductPageCandidate }
+        : {}),
+      ...(candidateAltName ? { commercialAltName: candidateAltName } : {}),
+      ...(Object.keys(naJustifications).length > 0
+        ? { notApplicableJustifications: naJustifications }
+        : {}),
     },
     mediaVerification,
     verificationStatus,
@@ -1185,15 +1815,15 @@ export function computeCategoryMetrics(
         ...(cloudDoc ? { cloudDoc } : {}),
         ...(storedRelationships ? { storedRelationships } : {}),
       });
-      totalScore += m.finalKnowledgeScore;
-      totalSourceScore += m.sourceVerificationScore;
+      totalScore += m.FINAL_KNOWLEDGE_SCORE;
+      totalSourceScore += m.MANUFACTURER_VERIFICATION;
 
       if (m.verificationStatus === "VERIFIED" && m.conflicts.length === 0) {
         verifiedProducts++;
       } else {
         unverifiedProducts++;
       }
-      if (m.finalKnowledgeScore === 100) {
+      if (m.FINAL_KNOWLEDGE_SCORE === 100) {
         productsAt100Percent++;
       }
       if (m.isEnrichedSuccess) {
@@ -1214,8 +1844,8 @@ export function computeCategoryMetrics(
       if (!m.flags.hasWeight) missingWeight++;
       if (!m.flags.hasApplication) missingApplication++;
       if (!m.flags.hasHebrewSlang || !m.flags.hasArabicKeywords) missingSlang++;
-      if (!m.flags.hasImage) missingImage++;
-      if (!m.flags.hasVideo) missingVideo++;
+      if (!m.flags.hasImageVerified) missingImage++;
+      if (!m.flags.hasVideoVerified) missingVideo++;
       if (!m.flags.hasSpec) missingSpec++;
       if (!m.flags.hasRelationships) missingRelationshipsCount++;
       if (m.flags.hasUnverifiedRequired || m.requiredProducts.length === 0) {
@@ -1296,17 +1926,22 @@ export function buildNoaAiPreviewData(
     .join(", ");
 
   const appText =
-    appMatch?.[1]?.trim() ||
-    product.applicationMethod ||
-    "נדרש לנקות תשתית מאבק ושומנים וליישם לפי הוראות היצרן.";
+    metrics.auditFieldsMap.application_guide.status === "VERIFIED"
+      ? metrics.auditFieldsMap.application_guide.value
+      : appMatch?.[1]?.trim() ||
+        product.applicationMethod ||
+        "לא אומתו הוראות יישום מול דף יצרן — יש להפנות לדף היצרן הרשמי.";
+
   const safetyText =
-    warnMatch?.[1]?.trim() ||
-    (product.standard
-      ? `עומד ב${product.standard} · בדוק תאימות תשתית לפני יישום.`
-      : "יש להקפיד על התאמת תשתית, הוראות יצרן ואחסון יבש.");
+    metrics.auditFieldsMap.safety_and_limits.status === "VERIFIED"
+      ? metrics.auditFieldsMap.safety_and_limits.value
+      : warnMatch?.[1]?.trim() ||
+        (metrics.auditFieldsMap.israeli_standard.status === "VERIFIED"
+          ? `עומד ב${metrics.auditFieldsMap.israeli_standard.value} · בדוק תאימות תשתית לפני יישום.`
+          : "טרם אומתו תקן ואזהרות יצרן רשמיות למוצר זה.");
 
   const salesEngine: SalesEngineLayer = storedSales || {
-    whatItDoes: `${product.name} (${product.category}) — פתרון מקצועי לעבודות שטח ותקן ב${
+    whatItDoes: `${product.name} (${product.category}) — פתרון מקצועי לעבודות שטח ב${
       product.branchType === "hatalmid" ? "אולם התלמיד 6" : "מגרש החרש 10"
     }.`,
     targetCustomer: "קבלני ביצוע, שיפוצניקים, רצפים ואנשי מקצוע באתר",
@@ -1320,11 +1955,11 @@ export function buildNoaAiPreviewData(
       "דילוג על ניקוי אבק ושומנים מהתשתית",
       "שינוי יחס המים/ערבוב מעבר להוראות היצרן",
     ],
-    mandatorySummary: requiredNames || "אין מוצר חובה מוגדר — פעל לפי תנאי התשתית במפרט",
-    complementarySummary: compNames || "טרם שויכו מוצרים משלימים מהאינדקס",
+    mandatorySummary: requiredNames || "אין מוצר חובה מאומת — פעל לפי הוראות היצרן",
+    complementarySummary: compNames || "טרם שויכו מוצרים משלימים מאומתים מהאינדקס",
     solutionPitch: `עבור ${product.name} מומלץ לוודא הכנת תשתית תקינה (${appText})${
-      requiredNames ? ` ולשלב חובה: ${requiredNames}` : ""
-    }${compNames ? `. להשלמת המערכת בקנה אחד כדאי להוסיף: ${compNames}.` : "."}`,
+      requiredNames ? ` ולשלב: ${requiredNames}` : ""
+    }${compNames ? `. כדאי לבדוק התאמה למשלימים: ${compNames}.` : "."}`,
   };
 
   return {
@@ -1341,9 +1976,11 @@ export function buildNoaAiPreviewData(
     applicationSummary: appText,
     safetySummary: safetyText,
     coverageSummary:
-      covMatch?.[1]?.trim() ||
-      product.coverageNote ||
-      "נדרשת השלמת כושר כיסוי למ״ר כולל 10% פחת תקני.",
+      metrics.auditFieldsMap.coverage_and_mix.status === "VERIFIED"
+        ? metrics.auditFieldsMap.coverage_and_mix.value
+        : covMatch?.[1]?.trim() ||
+          product.coverageNote ||
+          "טרם אומת כושר כיסוי למ״ר מול דף יצרן רשמי.",
     complementaryTags:
       metrics.verifiedComplementary.length > 0
         ? metrics.verifiedComplementary.map((v) => v.tag)

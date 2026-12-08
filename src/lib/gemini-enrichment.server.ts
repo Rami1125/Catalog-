@@ -5,16 +5,21 @@
 
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import type {
+  AuditSourceType,
+  CanonicalFieldAuditRecord,
   EnrichmentStep1Identity,
   EnrichmentStep2Technical,
   EnrichmentStep3Logistics,
   EnrichmentStep4Application,
   EnrichmentStep5Complementary,
+  FieldAuditStatus,
   GroundingSource,
   MandatoryPreStep,
   ProductFiveStepEnrichment,
   ProductMediaAndDocs,
   SalesEngineLayer,
+  TargetedFieldSearchResult,
+  TargetedSearchFieldKey,
   ValidatedComplementaryProduct,
   VerificationStatus,
 } from "@/types/enrichment";
@@ -35,6 +40,7 @@ export type {
   GroundingSource,
   MandatoryPreStep,
   ProductFiveStepEnrichment,
+  TargetedFieldSearchResult,
   ValidatedComplementaryProduct,
 };
 
@@ -160,7 +166,78 @@ function extractGroundingSources(response: unknown): GroundingSource[] {
       title: chunk?.web?.title?.trim() || uri,
     });
   }
-  return sources.slice(0, 10);
+  return sources.slice(0, 12);
+}
+
+async function generateWithGeminiFallback(prompt: string): Promise<{
+  response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>>;
+  modelUsed: string;
+}> {
+  const apiKeys = getGeminiApiKeys();
+  if (apiKeys.length === 0) {
+    throw new Error("מפתח GEMINI_API_KEY (או GOOGLE_GENERATIVE_AI_API_KEY) חסר בהגדרות השרת.");
+  }
+
+  const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
+  let modelUsed: string = candidateModels[0];
+  let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null = null;
+  let lastError: unknown = null;
+
+  outerLoop: for (const modelName of candidateModels) {
+    for (let keyIdx = 0; keyIdx < apiKeys.length; keyIdx++) {
+      const apiKey = apiKeys[keyIdx]!;
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              "User-Agent": "aistudio-build",
+            },
+          },
+        });
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
+          },
+        });
+        modelUsed = modelName;
+        break outerLoop;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isQuotaOrRateLimit =
+          msg.includes("429") ||
+          msg.includes("RESOURCE_EXHAUSTED") ||
+          msg.toLowerCase().includes("quota");
+        if (isQuotaOrRateLimit) {
+          await new Promise((r) => setTimeout(r, 850));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  if (!response) {
+    const rawErr = lastError instanceof Error ? lastError.message : String(lastError || "");
+    if (
+      rawErr.includes("429") ||
+      rawErr.includes("RESOURCE_EXHAUSTED") ||
+      rawErr.toLowerCase().includes("quota")
+    ) {
+      throw new Error(
+        "מכסת הבקשות של מפתח ה-Gemini API (429 RESOURCE_EXHAUSTED) מוצתה כעת. יש לבדוק את המכסה והחיוב ב-Google AI Studio או להגדיר מפתח נוסף ב-GEMINI_API_KEY.",
+      );
+    }
+    throw lastError instanceof Error ? lastError : new Error("שגיאה בקריאת מודל הידע של Gemini.");
+  }
+
+  return { response, modelUsed };
 }
 
 export function buildEnrichedSheetText(params: {
@@ -222,15 +299,196 @@ export function buildEnrichedSheetText(params: {
   return `${slangAndArabic} | מידע טכני: ${techParts.filter(Boolean).join(" | ")}`.trim();
 }
 
+const TARGET_FIELD_LABEL_MAP: Record<TargetedSearchFieldKey, string> = {
+  full_product_name: "שם מוצר מלא רשמי",
+  internal_sku: 'מק"ט פנימי',
+  logistic_category: "קטגוריה לוגיסטית",
+  unit_of_measure: "יחידת מידה",
+  unit_weight_logistics: 'משקל יחידה מדויק בק"ג',
+  commercial_alt_name: "שם מוצר מסחרי חלופי / קוד דגם (כגון PL130 / SK-107)",
+  manufacturer: "יצרן רשמי (עם הוכחה מדף יצרן)",
+  official_product_page: "דף מוצר רשמי באתר היצרן",
+  technical_sheet_pdf: "מפרט טכני PDF רשמי (TDS)",
+  israeli_standard: 'תקן ישראלי / בינלאומי רשמי (ת"י / EN)',
+  coverage_and_mix: "כושר כיסוי, עובי ויחס ערבוב",
+  application_guide: "הוראות יישום והכנת תשתית רשמיות",
+  safety_and_limits: "אזהרות בטיחות והגבלות שימוש",
+  product_relationships: "מוצרי חובה ומשלימים לפי הוראות היצרן",
+  product_image: "תמונת מוצר ישירה מאתר היצרן",
+  instructional_video: "סרטון הדרכה רשמי של היצרן",
+  all_missing: "כל השדות החסרים (יצרן, דף רשמי, PDF, יישום, תמונה, סרטון)",
+};
+
+export async function runTargetedFieldSearch(params: {
+  product: Product;
+  catalog: Product[];
+  targetField: TargetedSearchFieldKey;
+}): Promise<TargetedFieldSearchResult> {
+  const { product, targetField } = params;
+  const fieldLabel = TARGET_FIELD_LABEL_MAP[targetField] || targetField;
+  const existingHints = [
+    product.slangKeywords,
+    product.techSpec,
+    product.manufacturerUrl,
+    product.tdsUrl,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  const prompt = `אתה חוקר מוצרים ומומחה תקינה של "ח. סבן חומרי בניין (1994) בע״מ".
+עלינו לבצע חיפוש ממוקד (Google Search) כדי לאמת ולהשלים שדה ספציפי חסר עבור המוצר:
+- מק"ט פנימי: ${product.sku}
+- שם מוצר בקטלוג: ${product.name}
+- קטגוריה: ${product.category}
+- יחידה ומשקל בקטלוג: ${product.unitLabel} · ${product.unitWeightKg || 0} ק"ג
+- רמזים קיימים בטקסט המילון (אינם נחשבים אימות עד שיוכחו): ${existingHints || "אין"}
+- השדה המבוקש לחיפוש ואימות: ${fieldLabel} (${targetField})
+
+כללי אמינות קשיחים (חובה לציית להם):
+1. אתר משווק/חנות קמעונאית (כגון h-saban.co.il, KSP, Home Center, Ace, Zap) אינו מקור יצרן רשמי.
+2. תוצאת חיפוש (google.com/search וכו') אינה אימות — חובה להיכנס ולהסתמך רק על דף יצרן או מסמך רשמי של היצרן.
+3. אין להסיק יצרן מתוך שם מסחרי בלבד! אם מצאת רק יצרן אפשרי ללא דף מוצר רשמי שתואם בדיוק למוצר, ציין manufacturerVerified: false.
+4. אין להעתיק מפרט ממוצר דומה (למשל אל תיקח מפרט של PL200 עבור PL130 או ממוצר אחר).
+5. אין להציג תקן ישראלי (ת"י) ללא התאמה מפורשת למוצר זה בדף היצרן.
+
+החזר JSON תקין בלבד במבנה הבא:
+{
+  "searchedQueries": ["שאילתת חיפוש 1", "שאילתת חיפוש 2"],
+  "foundValue": "הערך שנמצא עבור השדה המבוקש (או מחרוזת ריקה אם לא נמצאה הוכחה רשמית)",
+  "possibleManufacturer": "שם יצרן אפשרי אם זוהה",
+  "manufacturerVerified": false,
+  "commercialAltName": "שם מסחרי חלופי או קוד דגם מדויק אם נמצא (או ריק)",
+  "officialProductPageUrl": "URL לדף מוצר רשמי באתר היצרן (או ריק)",
+  "technicalSheetPdfUrl": "URL ישיר לקובץ PDF מפרט טכני רשמי (או ריק)",
+  "installationGuideUrl": "URL להוראות יישום רשמיות (או ריק)",
+  "imageUrl": "URL ישיר לקובץ תמונת מוצר מאתר היצרן (או ריק)",
+  "videoUrl": "URL ישיר לסרטון הדרכה רשמי (או ריק)",
+  "israeliStandard": "תקן ישראלי מאומת למוצר זה בלבד (או ריק)",
+  "evidenceUrl": "ה-URL המרכזי שמוכיח את הממצא",
+  "reason": "הסבר תמציתי מה נמצא ואם אומת רשמית מול אתר היצרן או עדיין דורש בדיקה"
+}`;
+
+  const { response, modelUsed } = await generateWithGeminiFallback(prompt);
+  const rawText = response.text || "";
+  if (!rawText.trim()) {
+    throw new Error("התקבלה תשובה ריקה מחיפוש המקור הממוקד.");
+  }
+
+  const parsed = extractJsonObject(rawText);
+  const groundingSources = extractGroundingSources(response);
+  const checkedAt = new Date().toISOString();
+
+  const possibleManufacturer = asString(parsed["possibleManufacturer"]);
+  const commercialAltName = asString(parsed["commercialAltName"]);
+  const officialProductPageUrl = asHttpUrl(parsed["officialProductPageUrl"]);
+  const technicalSheetPdfUrl = asHttpUrl(parsed["technicalSheetPdfUrl"]);
+  const installationGuideUrl = asHttpUrl(parsed["installationGuideUrl"]);
+  const imageUrl = asHttpUrl(parsed["imageUrl"]);
+  const videoUrl = asHttpUrl(parsed["videoUrl"]);
+  const israeliStandard = asString(parsed["israeliStandard"]);
+  const aiFoundValue = asString(parsed["foundValue"]);
+  const aiManufacturerVerified = Boolean(parsed["manufacturerVerified"]);
+
+  const candidateEvidenceUrl =
+    asHttpUrl(parsed["evidenceUrl"]) ||
+    officialProductPageUrl ||
+    technicalSheetPdfUrl ||
+    installationGuideUrl ||
+    (targetField === "product_image" ? imageUrl : "") ||
+    (targetField === "instructional_video" ? videoUrl : "") ||
+    groundingSources[0]?.uri ||
+    "";
+
+  const brandHint = `${possibleManufacturer} ${commercialAltName} ${product.name}`.trim();
+  const officialCheck = isOfficialManufacturerSource(candidateEvidenceUrl, brandHint);
+  const hasGroundedOfficial = groundingSources.some(
+    (g) => isOfficialManufacturerSource(g.uri, brandHint).isOfficial,
+  );
+
+  // Strict verification gate
+  let status: FieldAuditStatus = "MISSING";
+  let sourceType: AuditSourceType = officialCheck.sourceType;
+  let reason = asString(parsed["reason"]);
+  let finalValue = aiFoundValue;
+
+  if (targetField === "official_product_page" && officialProductPageUrl) {
+    finalValue = officialProductPageUrl;
+  } else if (targetField === "technical_sheet_pdf" && technicalSheetPdfUrl) {
+    finalValue = technicalSheetPdfUrl;
+  } else if (targetField === "product_image" && imageUrl) {
+    finalValue = imageUrl;
+  } else if (targetField === "instructional_video" && videoUrl) {
+    finalValue = videoUrl;
+  } else if (targetField === "commercial_alt_name" && commercialAltName) {
+    finalValue = commercialAltName;
+  } else if (targetField === "manufacturer" && possibleManufacturer) {
+    finalValue = possibleManufacturer;
+  } else if (targetField === "israeli_standard" && israeliStandard) {
+    finalValue = israeliStandard;
+  }
+
+  const isUrlOfficiallyValid = officialCheck.isOfficial;
+  const hasDirectProof =
+    isUrlOfficiallyValid &&
+    Boolean(finalValue) &&
+    (hasGroundedOfficial || groundingSources.length > 0);
+
+  if (!finalValue && !candidateEvidenceUrl) {
+    status = "MISSING";
+    sourceType = "none";
+    reason = reason || "לא נמצאה הוכחה רשמית באתר היצרן";
+  } else if (!isUrlOfficiallyValid) {
+    status = "UNVERIFIED";
+    reason = `${officialCheck.reason}${reason ? ` · ${reason}` : ""}`;
+  } else if (targetField === "manufacturer" && !aiManufacturerVerified) {
+    status = "UNVERIFIED";
+    sourceType = "unverified_text";
+    reason =
+      reason ||
+      `זוהה יצרן אפשרי (${possibleManufacturer || finalValue}) — אין להסיק יצרן משם מסחרי ללא התאמה רשמית מפורשת`;
+  } else if (
+    targetField === "technical_sheet_pdf" &&
+    !/\.pdf(\?|$)|tds|datasheet|מפרט/i.test(finalValue)
+  ) {
+    status = "UNVERIFIED";
+    reason = reason || "נמצא קישור יצרן אך אינו מסמך PDF / מפרט טכני ישיר";
+  } else if (hasDirectProof) {
+    status = "VERIFIED";
+    sourceType = "official_manufacturer";
+    reason = reason || `אומת מול מקור יצרן רשמי (${officialCheck.domain})`;
+  } else {
+    status = "UNVERIFIED";
+    reason = reason || "נמצא מועמד — ממתין לאימות מקור יצרן מבוסס";
+  }
+
+  return {
+    sku: product.sku,
+    targetField,
+    searchedQueries: asStringArray(parsed["searchedQueries"]),
+    foundValue: finalValue,
+    ...(possibleManufacturer ? { possibleManufacturer } : {}),
+    ...(commercialAltName ? { commercialAltName } : {}),
+    ...(officialProductPageUrl ? { officialProductPageUrl } : {}),
+    ...(technicalSheetPdfUrl ? { technicalSheetPdfUrl } : {}),
+    ...(installationGuideUrl ? { installationGuideUrl } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(videoUrl ? { videoUrl } : {}),
+    ...(israeliStandard ? { israeliStandard } : {}),
+    source: officialCheck.domain || "Google Search Grounding",
+    sourceUrl: candidateEvidenceUrl,
+    sourceType,
+    status,
+    checkedAt,
+    reason,
+    groundingSources,
+    modelUsed,
+  };
+}
+
 export async function runFiveStepProductEnrichment(params: {
   product: Product;
   catalog: Product[];
 }): Promise<ProductFiveStepEnrichment> {
-  const apiKeys = getGeminiApiKeys();
-  if (apiKeys.length === 0) {
-    throw new Error("מפתח GEMINI_API_KEY (או GOOGLE_GENERATIVE_AI_API_KEY) חסר בהגדרות השרת.");
-  }
-
   const { product, catalog } = params;
   const catalogIndex = buildCatalogIndexText(catalog, product);
   const currentCombined = [
@@ -241,7 +499,7 @@ export async function runFiveStepProductEnrichment(params: {
     .join(" | ");
 
   const prompt = `אתה מומחה חומרי בניין, תקנים ישראליים ולוגיסטיקה של "ח. סבן חומרי בניין (1994) בע״מ".
-תפקידך להפעיל את **מנוע אימות והעשרת ידע 5 שלבים** עבור המוצר שלהלן מתוך טאב מילון_לוגיסט, תוך שימוש בחיפוש גוגל (Google Search) לאימות מול דפי יצרן רשמיים (Sika, תרמוקיר, כרמית מיסטר פיקס, טמבור, נירלט, Knauf, נשר, איטונג), מפרטי TDS/הוראות יישום, תקנים ישראליים (ת"י), משקלי יחידה, סרטוני הדרכה רלוונטיים, וידע מכירתי לנציג דלפק (ללא מחירים).
+תפקידך להפעיל את **מנוע אימות והעשרת ידע 5 שלבים** עבור המוצר שלהלן מתוך טאב מילון_לוגיסט, תוך שימוש בחיפוש גוגל (Google Search) לאימות מול דפי יצרן רשמיים בלבד (Sika, תרמוקיר, כרמית מיסטר פיקס, טמבור, נירלט, Knauf, נשר, איטונג), מפרטי TDS PDF, תקנים ישראליים (ת"י), משקלי יחידה, סרטוני הדרכה רשמיים, וידע מכירתי לנציג דלפק (ללא מחירים).
 
 פרטי המוצר הנוכחיים בגליון (מילון_לוגיסט):
 - מק"ט: ${product.sku}
@@ -250,15 +508,17 @@ export async function runFiveStepProductEnrichment(params: {
 - יחידת מידה: ${product.unitLabel}
 - משקל נוכחי בגליון: ${typeof product.unitWeightKg === "number" ? product.unitWeightKg : 0} ק"ג
 - מחסן משויך: ${product.preferredWarehouse || "סניף החרש 10"}
-- ערך קיים בעמודת סלנג/מידע טכני: ${currentCombined || "ריק"}
+- ערך קיים בעמודת סלנג/מידע טכני (לא מאומת): ${currentCombined || "ריק"}
 
 אינדקס הקטלוג החי של מילון_לוגיסט (sku | שם רשמי | קטגוריה | יחידה | משקל):
 ${catalogIndex}
 
 החזר תשובה בפורמט JSON תקין בלבד (ללא טקסט מסביב):
 {
+  "commercialAltName": "שם מסחרי חלופי או קוד דגם מאומת (כגון PL130) אם אומת בדף היצרן, או ריק",
+  "officialProductPageUrl": "קישור ישיר לדף המוצר הרשמי באתר היצרן בלבד (לא אתר משווק ולא דף חיפוש גוגל)",
   "step1Identity": {
-    "manufacturer": "שם היצרן המאומת בלבד (אל תנחש לפי דמיון חלקי בשם! אם לא בטוח ציין לא זוהה)",
+    "manufacturer": "שם היצרן המאומת בלבד (אין להסיק משם מסחרי בלבד! אם לא אומת ציין לא זוהה)",
     "manufacturerConfidence": 0.9,
     "productLine": "סדרה/קו מוצרים",
     "unitOfMeasure": "${product.unitLabel}",
@@ -266,17 +526,17 @@ ${catalogIndex}
     "arabicKeywords": ["مرادف عربي 1", "كلمة بحث 2", "כגון اسمنت / طينة / غراء سيراميك / جبس / روبة"]
   },
   "step2Technical": {
-    "israeliStandard": "תקן ישראלי מדויק כגון ת\\"י 4004 או ת\\"י 1 (רק אם מאומת)",
-    "gradeClass": "דרגת חוזק/סיווג כגון C2TE S1 או CEM II/B-LL 42.5N",
+    "israeliStandard": "תקן ישראלי מדויק רק אם נמצא מפורשות לדגם זה בדף היצרן (או ריק)",
+    "gradeClass": "דרגת חוזק/סיווג",
     "coverageRate": "כושר כיסוי ליחידה / למ\\"ר / לעובי יישום",
     "mixingRatio": "יחס ערבוב מים/דבק",
     "manufacturerUrl": "קישור מאומת לדף היצרן מתוצאות החיפוש",
-    "technicalSheetUrl": "קישור ישיר לדף מפרט טכני / TDS רשמי (אם קיים)",
+    "technicalSheetUrl": "קישור ישיר לקובץ מפרט טכני PDF / TDS רשמי (אם קיים)",
     "installationGuideUrl": "קישור להוראות יישום רשמיות (אם קיים)"
   },
   "mediaAndDocs": {
-    "imageUrl": "קישור ישיר לתמונת מוצר רשמית של היצרן מהחיפוש (או ריק — אל תמציא)",
-    "videoUrl": "קישור ישיר לסרטון הדרכת יישום רשמי/רלוונטי למוצר או שיטת היישום (או ריק — לעולם אל תמציא קישור!)"
+    "imageUrl": "קישור ישיר לתמונת מוצר רשמית מאתר היצרן (או ריק — אל תמציא)",
+    "videoUrl": "קישור ישיר לסרטון הדרכת יישום רשמי של היצרן (או ריק — לעולם אל תמציא קישור!)"
   },
   "step3Logistics": {
     "weightKg": 25,
@@ -298,7 +558,7 @@ ${catalogIndex}
       {
         "sku": "מקט קיים באינדקס בלבד",
         "reason": "מדוע היצרן מחייב מוצר זה",
-        "applicationCondition": "באיזה תנאי/תשתית הוא חובה (לדוגמה: פריימר רק על בטון חלק/תשתית סופגת)"
+        "applicationCondition": "באיזה תנאי/תשתית הוא חובה"
       }
     ],
     "matchedSkus": [
@@ -322,71 +582,15 @@ ${catalogIndex}
   }
 }
 
-כללים קריטיים:
-1. אסור להמציא מק"טים, מפרטים, תקנים, משקלים או קישורי וידאו/תמונה! אם אינך מוצא קישור או סרטון מאומת — השאר מחרוזת ריקה "".
-2. ב-requiredSkus וב-matchedSkus מותר לבחור אך ורק מק"טים שמופיעים בפועל באינדקס מילון_לוגיסט למעלה (ולא ${product.sku}).
-3. לעולם אל תסמן פריימר כחובה לכל חומר איטום באופן גורף — רק אם הוראת יצרן מאומתת דורשת זאת לתשתית מסוימת.
-4. אין לכלול מחירים או סכומי כסף בשום שדה.`;
+כללי אמינות קריטיים:
+1. אסור להמציא מק"טים, מפרטים, תקנים, משקלים או קישורי וידאו/תמונה! אם אינך מוצא מקור רשמי — השאר מחרוזת ריקה "".
+2. אתר משווק (כגון h-saban.co.il, KSP, Zap) ותוצאות חיפוש (google.com/search) אינם מקור יצרן ואסור להשתמש בהם כ-officialProductPageUrl.
+3. אין להעתיק מפרט ממוצר דומה ואין להסיק יצרן מתוך שם מסחרי בלבד.
+4. ב-requiredSkus וב-matchedSkus מותר לבחור אך ורק מק"טים שמופיעים בפועל באינדקס מילון_לוגיסט למעלה (ולא ${product.sku}).
+5. לעולם אל תסמן פריימר כחובה לכל חומר איטום באופן גורף — רק אם הוראת יצרן מאומתת דורשת זאת לתשתית מסוימת.
+6. אין לכלול מחירים או סכומי כסף בשום שדה.`;
 
-  const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
-  let modelUsed: string = candidateModels[0];
-  let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null = null;
-  let lastError: unknown = null;
-
-  outerLoop: for (const modelName of candidateModels) {
-    for (let keyIdx = 0; keyIdx < apiKeys.length; keyIdx++) {
-      const apiKey = apiKeys[keyIdx]!;
-      try {
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: {
-            headers: {
-              "User-Agent": "aistudio-build",
-            },
-          },
-        });
-        response = await ai.models.generateContent({
-          model: modelName,
-          contents: prompt,
-          config: {
-            tools: [{ googleSearch: {} }],
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-          },
-        });
-        modelUsed = modelName;
-        break outerLoop;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isQuotaOrRateLimit =
-          msg.includes("429") ||
-          msg.includes("RESOURCE_EXHAUSTED") ||
-          msg.toLowerCase().includes("quota");
-        if (isQuotaOrRateLimit) {
-          await new Promise((r) => setTimeout(r, 850));
-          continue;
-        }
-        throw err;
-      }
-    }
-  }
-
-  if (!response) {
-    const rawErr = lastError instanceof Error ? lastError.message : String(lastError || "");
-    if (
-      rawErr.includes("429") ||
-      rawErr.includes("RESOURCE_EXHAUSTED") ||
-      rawErr.toLowerCase().includes("quota")
-    ) {
-      throw new Error(
-        "מכסת הבקשות של מפתח ה-Gemini API (429 RESOURCE_EXHAUSTED) מוצתה כעת. יש לבדוק את המכסה והחיוב ב-Google AI Studio או להגדיר מפתח נוסף ב-GEMINI_API_KEY.",
-      );
-    }
-    throw lastError instanceof Error ? lastError : new Error("שגיאה בקריאת מודל הידע של Gemini.");
-  }
-
+  const { response, modelUsed } = await generateWithGeminiFallback(prompt);
   const rawText = response.text || "";
   if (!rawText.trim()) {
     throw new Error("התקבלה תשובה ריקה ממנוע הידע של Gemini.");
@@ -403,6 +607,7 @@ ${catalogIndex}
   const rawStep5 = (parsed["step5Complementary"] || {}) as Record<string, unknown>;
   const rawSales = (parsed["salesEngine"] || {}) as Record<string, unknown>;
 
+  const commercialAltName = asString(parsed["commercialAltName"]);
   const fallbackWeight =
     typeof product.unitWeightKg === "number" && product.unitWeightKg > 0 ? product.unitWeightKg : 0;
   const weightKg = asPositiveWeight(rawStep3["weightKg"], fallbackWeight);
@@ -410,35 +615,53 @@ ${catalogIndex}
   const unitsToFiveTons = fiveTon.firstCraneUnit;
   const requiresCraneAlert = weightKg >= 1000;
 
-  const firstVerifiedUrl = groundingSources[0]?.uri || "";
-  const rawMfgUrl = asHttpUrl(rawStep2["manufacturerUrl"]);
-  const manufacturerUrl = rawMfgUrl || firstVerifiedUrl;
-  const technicalSheetUrl = asHttpUrl(rawStep2["technicalSheetUrl"]) || manufacturerUrl;
-  const installationGuideUrl = asHttpUrl(rawStep2["installationGuideUrl"]);
-  const sourceDomain = extractDomainFromUrl(technicalSheetUrl || manufacturerUrl);
-
   const aiMfg = asString(rawStep1["manufacturer"]);
-  const detectedFromName = detectPreferredManufacturer(product.name);
+  const detectedFromName = detectPreferredManufacturer(`${product.name} ${commercialAltName}`);
+  const manufacturer = aiMfg && aiMfg !== "לא זוהה" ? aiMfg : detectedFromName.manufacturer || "";
+  const brandHint = `${manufacturer} ${commercialAltName} ${product.name}`.trim();
+
+  // Only keep official URLs as verified manufacturer sources; reject distributors & search results
+  const rawOfficialPage =
+    asHttpUrl(parsed["officialProductPageUrl"]) || asHttpUrl(rawStep2["manufacturerUrl"]);
+  const groundedOfficialUrl =
+    groundingSources.find((g) => isOfficialManufacturerSource(g.uri, brandHint).isOfficial)?.uri ||
+    "";
+  const officialProductPageUrl = isOfficialManufacturerSource(rawOfficialPage, brandHint).isOfficial
+    ? rawOfficialPage
+    : groundedOfficialUrl;
+
+  const rawTdsUrl = asHttpUrl(rawStep2["technicalSheetUrl"]);
+  const technicalSheetUrl = isOfficialManufacturerSource(rawTdsUrl, brandHint).isOfficial
+    ? rawTdsUrl
+    : "";
+  const rawGuideUrl = asHttpUrl(rawStep2["installationGuideUrl"]);
+  const installationGuideUrl = isOfficialManufacturerSource(rawGuideUrl, brandHint).isOfficial
+    ? rawGuideUrl
+    : "";
+
+  const manufacturerUrl = officialProductPageUrl || technicalSheetUrl || rawOfficialPage;
+  const primaryOfficialCheck = isOfficialManufacturerSource(
+    officialProductPageUrl || technicalSheetUrl || installationGuideUrl,
+    brandHint,
+  );
+  const hasGroundedSource =
+    groundingSources.length > 0 && primaryOfficialCheck.isOfficial && Boolean(manufacturer);
+
+  const sourceDomain = primaryOfficialCheck.domain || extractDomainFromUrl(manufacturerUrl);
+
   const rawConfidence = Number(rawStep1["manufacturerConfidence"]);
   const manufacturerConfidence = Number.isFinite(rawConfidence)
     ? Math.max(0, Math.min(1, rawConfidence))
-    : detectedFromName.isPreferred
+    : hasGroundedSource
       ? 0.9
-      : 0.6;
-  const manufacturer =
-    aiMfg && aiMfg !== "לא זוהה" ? aiMfg : detectedFromName.manufacturer || product.brand || "";
+      : 0.5;
 
   const nowIso = new Date().toISOString();
 
   const step1Identity: EnrichmentStep1Identity = {
-    manufacturer: manufacturer || "נדרש אימות יצרן",
+    manufacturer: manufacturer || "טרם אומת יצרן",
     manufacturerConfidence,
-    manufacturerVerified: Boolean(
-      manufacturer &&
-      manufacturerUrl &&
-      groundingSources.length > 0 &&
-      isOfficialManufacturerSource(technicalSheetUrl || manufacturerUrl, manufacturer).isOfficial,
-    ),
+    manufacturerVerified: hasGroundedSource,
     productLine: asString(rawStep1["productLine"], product.category || ""),
     unitOfMeasure: asString(rawStep1["unitOfMeasure"], product.unitLabel || "יחידה"),
     hebrewSlang: asStringArray(rawStep1["hebrewSlang"]),
@@ -489,12 +712,6 @@ ${catalogIndex}
     mandatoryPreSteps,
   };
 
-  const officialCheck = isOfficialManufacturerSource(
-    technicalSheetUrl || manufacturerUrl,
-    `${manufacturer} ${product.name}`,
-  );
-  const hasGroundedSource =
-    groundingSources.length > 0 && Boolean(manufacturerUrl) && officialCheck.isOfficial;
   const verificationStatus: VerificationStatus = hasGroundedSource ? "VERIFIED" : "UNVERIFIED";
 
   // Validate BOTH requiredSkus and matchedSkus strictly against live מילון_לוגיסט catalog
@@ -559,15 +776,77 @@ ${catalogIndex}
     missingCatalogNotes: asStringArray(rawStep5["missingCatalogNotes"]),
   };
 
+  const rawImageUrl = asHttpUrl(rawMedia["imageUrl"]);
+  const rawVideoUrl = asHttpUrl(rawMedia["videoUrl"]);
+  const fieldAuditRecords: Record<string, Partial<CanonicalFieldAuditRecord>> = {};
+  if (hasGroundedSource && officialProductPageUrl) {
+    fieldAuditRecords["manufacturer"] = {
+      value: manufacturer,
+      status: "VERIFIED",
+      source: sourceDomain,
+      sourceUrl: officialProductPageUrl,
+      sourceType: "official_manufacturer",
+      checkedAt: nowIso,
+      reason: `יצרן אומת בחיפוש גוגל מול דף יצרן (${sourceDomain})`,
+    };
+    fieldAuditRecords["official_product_page"] = {
+      value: officialProductPageUrl,
+      status: "VERIFIED",
+      source: sourceDomain,
+      sourceUrl: officialProductPageUrl,
+      sourceType: "official_manufacturer",
+      checkedAt: nowIso,
+      reason: `דף מוצר רשמי (${sourceDomain})`,
+    };
+  }
+  if (
+    hasGroundedSource &&
+    technicalSheetUrl &&
+    /\.pdf(\?|$)|tds|datasheet/i.test(technicalSheetUrl)
+  ) {
+    fieldAuditRecords["technical_sheet_pdf"] = {
+      value: technicalSheetUrl,
+      status: "VERIFIED",
+      source: extractDomainFromUrl(technicalSheetUrl) || sourceDomain,
+      sourceUrl: technicalSheetUrl,
+      sourceType: "official_manufacturer",
+      checkedAt: nowIso,
+      reason: "קובץ מפרט טכני רשמי (TDS)",
+    };
+  }
+  if (hasGroundedSource && commercialAltName) {
+    fieldAuditRecords["commercial_alt_name"] = {
+      value: commercialAltName,
+      status: "VERIFIED",
+      source: sourceDomain,
+      sourceUrl: officialProductPageUrl || manufacturerUrl,
+      sourceType: "official_manufacturer",
+      checkedAt: nowIso,
+      reason: `קוד/שם מסחרי מאומת (${commercialAltName})`,
+    };
+  }
+  if (hasGroundedSource && step2Technical.israeliStandard) {
+    fieldAuditRecords["israeli_standard"] = {
+      value: step2Technical.israeliStandard,
+      status: "VERIFIED",
+      source: sourceDomain,
+      sourceUrl: officialProductPageUrl || technicalSheetUrl,
+      sourceType: "official_manufacturer",
+      checkedAt: nowIso,
+      reason: `תקן מאומת (${step2Technical.israeliStandard})`,
+    };
+  }
+
   const mediaAndDocs: ProductMediaAndDocs = {
-    imageUrl:
-      asHttpUrl(rawMedia["imageUrl"]) ||
-      (product.hasRealImage && product.image ? product.image : ""),
-    videoUrl: asHttpUrl(rawMedia["videoUrl"]) || product.videoUrl || product.mediaUrl || "",
+    imageUrl: rawImageUrl || (product.hasRealImage && product.image ? product.image : ""),
+    videoUrl: rawVideoUrl || product.videoUrl || product.mediaUrl || "",
     technicalSheetUrl,
     installationGuideUrl,
     sourceDomain,
     verifiedAt: hasGroundedSource ? nowIso : "",
+    ...(officialProductPageUrl ? { officialProductPageUrl } : {}),
+    ...(commercialAltName ? { commercialAltName } : {}),
+    ...(Object.keys(fieldAuditRecords).length > 0 ? { fieldAuditRecords } : {}),
   };
 
   const salesEngine: SalesEngineLayer = {
@@ -602,6 +881,8 @@ ${catalogIndex}
   return {
     sku: product.sku,
     officialName: product.name,
+    ...(commercialAltName ? { commercialAltName } : {}),
+    ...(officialProductPageUrl ? { officialProductPageUrl } : {}),
     step1Identity,
     step2Technical,
     step3Logistics,
