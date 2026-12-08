@@ -228,9 +228,17 @@ export function ExternalPromptAndPastePanel({
     savedMap: Record<string, boolean>,
     markSaved: (sku: string) => void,
   ) => {
-    const toSave = items.filter((item) => item.existsInCatalog && !savedMap[item.sku]);
+    const toSave = items.filter(
+      (item) =>
+        item.existsInCatalog &&
+        item.nameMatchesCatalog &&
+        !item.autoWriteBlocked &&
+        !savedMap[item.sku],
+    );
     if (toSave.length === 0) {
-      toast.info("אין פריטים מאומתים ממתינים לשמירה בבלוק זה.");
+      toast.info(
+        "אין פריטים מאומתים ללא חסימות שממתינים לשמירה בבלוק זה (כתיבה אוטומטית חסומה לנתונים לא מאומתים).",
+      );
       return;
     }
 
@@ -239,7 +247,7 @@ export function ExternalPromptAndPastePanel({
     for (const item of toSave) {
       const ok = await onSaveDirect({
         sku: item.sku,
-        weightKg: item.weightKg,
+        weightKg: item.weightValid ? item.weightKg : 0,
         enrichedText: item.enrichedText,
         complementarySkus: item.verifiedComplementary.map((v) => v.sku),
         imageUrl: item.imageUrl,
@@ -254,7 +262,7 @@ export function ExternalPromptAndPastePanel({
       }
     }
     setSavingAllBlockId(null);
-    toast.success(`נשמרו ${savedCount} מתוך ${toSave.length} פריטים ישירות ל-מילון_לוגסטי`);
+    toast.success(`נשמרו ${savedCount} מתוך ${toSave.length} פריטים מאומתים ל-מילון_לוגסטי`);
   };
 
   const metricCells: Array<{
@@ -309,24 +317,43 @@ export function ExternalPromptAndPastePanel({
     markSaved: (sku: string) => void,
   ) => {
     if (parsedItems.length === 0) return null;
+    const readyForAutoSaveCount = parsedItems.filter(
+      (item) =>
+        item.existsInCatalog &&
+        item.nameMatchesCatalog &&
+        !item.autoWriteBlocked &&
+        !savedSkus[item.sku],
+    ).length;
+    const blockedAutoSaveCount = parsedItems.filter((item) => item.autoWriteBlocked).length;
+
     return (
       <div className="space-y-3 pt-2 border-t border-emerald-200">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-xs font-black text-[#0f172a]">
-            תוצאות מאומתות ({parsedItems.length} פריטים):
-          </span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-black text-[#0f172a]">
+              תוצאות פרסור ({parsedItems.length} פריטים):
+            </span>
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
+              {readyForAutoSaveCount} מאומתים לשמירה אוטומטית
+            </span>
+            {blockedAutoSaveCount > 0 && (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900">
+                {blockedAutoSaveCount} חסומים לכתיבה אוטומטית (דורש אימות מקור/מק״ט)
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => void handleSaveParsedList(blockId, parsedItems, savedSkus, markSaved)}
-            disabled={savingAllBlockId === blockId}
-            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+            disabled={savingAllBlockId === blockId || readyForAutoSaveCount === 0}
+            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#047857] hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
           >
             {savingAllBlockId === blockId ? (
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
               <Save className="size-3.5" />
             )}
-            <span>שמור את כל המאומתים לגליון</span>
+            <span>שמור את כל המאומתים לגליון ({readyForAutoSaveCount})</span>
           </button>
         </div>
 
@@ -335,10 +362,14 @@ export function ExternalPromptAndPastePanel({
             const isSaved = Boolean(savedSkus[item.sku]);
             const key = `${blockId}:${item.sku}`;
             const isSaving = savingItemKey === key;
+            const cannotSaveDirect = !item.existsInCatalog || !item.nameMatchesCatalog || isSaving;
+
             return (
               <div
                 key={item.sku}
-                className="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2.5"
+                className={`rounded-2xl bg-white border p-3.5 space-y-2.5 ${
+                  item.autoWriteBlocked ? "border-amber-300" : "border-slate-200"
+                }`}
               >
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -349,7 +380,18 @@ export function ExternalPromptAndPastePanel({
                       {item.officialName}
                     </strong>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 tabular-nums">
-                      מקצועיות: {item.beforeScore}% → {item.afterScore}%
+                      ידע: {item.beforeScore}% → {item.afterScore}%
+                    </span>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                        item.verificationSources.isOfficialSource
+                          ? "bg-emerald-50 text-[#047857] border border-emerald-200"
+                          : "bg-amber-50 text-amber-800 border border-amber-200"
+                      }`}
+                    >
+                      {item.verificationSources.isOfficialSource
+                        ? `מקור רשמי: ${item.verificationSources.sourceDomain}`
+                        : "UNVERIFIED — ללא מקור יצרן רשמי"}
                     </span>
                   </div>
 
@@ -359,7 +401,7 @@ export function ExternalPromptAndPastePanel({
                       setSavingItemKey(key);
                       const ok = await onSaveDirect({
                         sku: item.sku,
-                        weightKg: item.weightKg,
+                        weightKg: item.weightValid ? item.weightKg : 0,
                         enrichedText: item.enrichedText,
                         complementarySkus: item.verifiedComplementary.map((v) => v.sku),
                         imageUrl: item.imageUrl,
@@ -375,7 +417,7 @@ export function ExternalPromptAndPastePanel({
                       setSavingItemKey(null);
                       if (ok) markSaved(item.sku);
                     }}
-                    disabled={!item.existsInCatalog || isSaving}
+                    disabled={cannotSaveDirect}
                     className={`min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer ${
                       isSaved
                         ? "bg-emerald-100 text-emerald-800"
@@ -390,18 +432,50 @@ export function ExternalPromptAndPastePanel({
                       <Save className="size-3.5" />
                     )}
                     <span>
-                      {isSaved ? "נשמר ב-מילון_לוגסטי" : "שמור ישירות ל-מילון_לוגסטי (בזמן אמת)"}
+                      {isSaved
+                        ? "נשמר ב-מילון_לוגסטי"
+                        : item.autoWriteBlocked
+                          ? "שמירה ידנית מבוקרת (טיוטה/לא מאומת)"
+                          : "שמור ישירות ל-מילון_לוגסטי"}
                     </span>
                   </button>
                 </div>
 
+                {!item.nameMatchesCatalog && item.nameMismatchNote && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-800 font-bold flex items-center gap-2">
+                    <AlertTriangle className="size-4 shrink-0" />
+                    <span>CONFLICT: {item.nameMismatchNote} — השמירה חסומה</span>
+                  </div>
+                )}
+
+                {item.autoWriteBlocked && item.blockReasons.length > 0 && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                    <div className="font-black">חסום מכתיבה אוטומטית באצווה:</div>
+                    {item.blockReasons.map((reason) => (
+                      <div key={reason}>• {reason}</div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {item.requiredSkus.map((req) => (
+                    <span
+                      key={`req-${req.sku}`}
+                      className={`px-2 py-0.5 rounded-md font-bold border ${
+                        req.verificationStatus === "VERIFIED"
+                          ? "bg-sky-50 border-sky-200 text-sky-800"
+                          : "bg-amber-50 border-amber-200 text-amber-800"
+                      }`}
+                    >
+                      חובה ({req.verificationStatus}): {req.sku} · {req.name}
+                    </span>
+                  ))}
                   {item.verifiedComplementary.map((v) => (
                     <span
                       key={v.sku}
                       className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-[#047857] font-bold"
                     >
-                      ✓ {v.tag}
+                      ✓ משלים: {v.tag}
                     </span>
                   ))}
                   {item.unverifiedSkus.map((bad) => (
@@ -409,8 +483,8 @@ export function ExternalPromptAndPastePanel({
                       key={bad}
                       className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 font-bold inline-flex items-center gap-1"
                     >
-                      <AlertTriangle className="size-3" /> אזהרה: מק״ט משלים {bad} לא קיים
-                      במילון_לוגסטי
+                      <AlertTriangle className="size-3" /> UNVERIFIED: מק״ט {bad} אינו קיים
+                      במילון_לוגסטי (הוחרג)
                     </span>
                   ))}
                 </div>

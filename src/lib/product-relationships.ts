@@ -10,6 +10,7 @@ import type {
   ProductCloudEnrichmentDoc,
   ProductRelationship,
   RelationshipType,
+  UnverifiedProductItem,
   VerificationStatus,
 } from "@/types/enrichment";
 
@@ -44,14 +45,91 @@ export interface SmartComplementSolution {
   noMatchMessage: string | null;
 }
 
+export const OFFICIAL_MANUFACTURER_DOMAINS = [
+  "sika.com",
+  "isr.sika.com",
+  "thermokir.co.il",
+  "carmit-mrfix.com",
+  "carmit.co.il",
+  "mrfix.co.il",
+  "tambour.co.il",
+  "nirlat.com",
+  "knauf.co.il",
+  "knauf.com",
+  "nesher.co.il",
+  "ytong.co.il",
+  "pazkar.co.il",
+  "bitum.co.il",
+  "winkler-israel.com",
+  "winklerchimica.com",
+  "bgbond.co.il",
+  "b-gtech.com",
+  "makita.co.il",
+  "bosch-professional.com",
+  "dewalt.co.il",
+  "sii.org.il",
+  "standards.org.il",
+  "h-saban.co.il",
+] as const;
+
+const BRAND_DOMAIN_HINTS: ReadonlyArray<{ brandRe: RegExp; domainTokens: string[] }> = [
+  { brandRe: /\bsika\b|סיקה/i, domainTokens: ["sika"] },
+  { brandRe: /תרמוקיר|thermokir/i, domainTokens: ["thermokir"] },
+  { brandRe: /כרמית|מיסטר\s*פיקס|mr\.?\s*fix/i, domainTokens: ["carmit", "mrfix"] },
+  { brandRe: /טמבור|tambour/i, domainTokens: ["tambour"] },
+  { brandRe: /נירלט|nirlat/i, domainTokens: ["nirlat"] },
+  { brandRe: /\bknauf\b|קנאוף/i, domainTokens: ["knauf"] },
+  { brandRe: /נשר|nesher/i, domainTokens: ["nesher"] },
+  { brandRe: /איטונג|ytong/i, domainTokens: ["ytong"] },
+  { brandRe: /פזקר|pazkar/i, domainTokens: ["pazkar"] },
+  { brandRe: /ביטום|bitum/i, domainTokens: ["bitum"] },
+  { brandRe: /וינקלר|winkler/i, domainTokens: ["winkler"] },
+  { brandRe: /בי\s*ג['׳]?י|bg\s*bond/i, domainTokens: ["bgbond", "b-gtech"] },
+];
+
 export function extractDomainFromUrl(url: string): string {
   const cleaned = (url || "").trim();
   if (!cleaned) return "";
   try {
-    return new URL(cleaned).hostname.replace(/^www\./i, "");
+    return new URL(cleaned).hostname.replace(/^www\./i, "").toLowerCase();
   } catch {
     return "";
   }
+}
+
+export function isOfficialManufacturerSource(
+  url: string,
+  brandHint = "",
+): { isOfficial: boolean; domain: string; reason: string } {
+  const cleaned = (url || "").trim();
+  if (!/^https?:\/\//i.test(cleaned)) {
+    return { isOfficial: false, domain: "", reason: "חסר קישור HTTP/HTTPS תקני למקור יצרן" };
+  }
+  const domain = extractDomainFromUrl(cleaned);
+  if (!domain || !domain.includes(".")) {
+    return { isOfficial: false, domain: "", reason: "כתובת דומיין אינה תקינה" };
+  }
+
+  const matchedKnown = OFFICIAL_MANUFACTURER_DOMAINS.some(
+    (d) => domain === d || domain.endsWith(`.${d}`),
+  );
+  if (matchedKnown) {
+    return { isOfficial: true, domain, reason: `מקור יצרן/תקן רשמי (${domain})` };
+  }
+
+  if (brandHint.trim()) {
+    for (const entry of BRAND_DOMAIN_HINTS) {
+      if (entry.brandRe.test(brandHint) && entry.domainTokens.some((tok) => domain.includes(tok))) {
+        return { isOfficial: true, domain, reason: `דומיין תואם יצרן רשמי (${domain})` };
+      }
+    }
+  }
+
+  return {
+    isOfficial: false,
+    domain,
+    reason: `הקישור (${domain}) אינו מזוהה כדומיין יצרן או תקן רשמי`,
+  };
 }
 
 export function detectPreferredManufacturer(text: string): {
@@ -233,10 +311,22 @@ export function sanitizeStoredRelationships(
     if (seen.has(id)) continue;
     seen.add(id);
 
-    // If related SKU is missing in live מילון_לוגיסט, do not validate it
-    const verificationStatus: VerificationStatus = targetProduct
-      ? rel.verification_status
-      : "NEEDS_REVIEW";
+    const officialDocCheck = isOfficialManufacturerSource(
+      rel.technical_document_source || "",
+      rel.manufacturer_source || "",
+    );
+
+    // Required products or items missing from catalog cannot hold VERIFIED status without official proof
+    let verificationStatus: VerificationStatus;
+    if (!targetProduct) {
+      verificationStatus = "UNVERIFIED";
+    } else if (rel.relationship_type === "REQUIRED" && !officialDocCheck.isOfficial) {
+      verificationStatus = "UNVERIFIED";
+    } else if (rel.verification_status === "VERIFIED" && !officialDocCheck.isOfficial) {
+      verificationStatus = "UNVERIFIED";
+    } else {
+      verificationStatus = rel.verification_status;
+    }
 
     result.push({
       ...rel,
@@ -253,6 +343,41 @@ export function sanitizeStoredRelationships(
   return result;
 }
 
+function resolveOfficialSourceForProduct(
+  product: Product,
+  cloudDoc?: ProductCloudEnrichmentDoc,
+): {
+  docUrl: string;
+  isOfficialSource: boolean;
+  domain: string;
+} {
+  const candidates = [
+    cloudDoc?.mediaAndDocs.technicalSheetUrl || "",
+    cloudDoc?.mediaAndDocs.installationGuideUrl || "",
+    product.tdsUrl || "",
+    product.manufacturerUrl || "",
+    ...(cloudDoc?.groundingSources?.map((g) => g.uri) || []),
+  ]
+    .map((u) => u.trim())
+    .filter((u) => /^https?:\/\//i.test(u));
+
+  const brandHint = `${cloudDoc?.manufacturer || ""} ${product.brand || ""} ${product.name}`;
+
+  for (const candidate of candidates) {
+    const check = isOfficialManufacturerSource(candidate, brandHint);
+    if (check.isOfficial) {
+      return { docUrl: candidate, isOfficialSource: true, domain: check.domain };
+    }
+  }
+
+  const firstHttp = candidates[0] || "";
+  return {
+    docUrl: firstHttp,
+    isOfficialSource: false,
+    domain: extractDomainFromUrl(firstHttp),
+  };
+}
+
 function buildRuleAndTextRelationships(
   product: Product,
   catalogIndex: CatalogIndex,
@@ -260,6 +385,7 @@ function buildRuleAndTextRelationships(
 ): {
   relationships: ProductRelationship[];
   unverifiedSkus: string[];
+  unverifiedItems: UnverifiedProductItem[];
 } {
   const baseNorm = normalizeSku(product.sku);
   const corpus = [
@@ -274,6 +400,14 @@ function buildRuleAndTextRelationships(
   const relationships: ProductRelationship[] = [];
   const seenRelSkus = new Set<string>();
   const unverifiedSkus: string[] = [];
+  const unverifiedItems: UnverifiedProductItem[] = [];
+
+  const sourceInfo = resolveOfficialSourceForProduct(product, cloudDoc);
+  const detectedMfg =
+    cloudDoc?.manufacturer ||
+    detectPreferredManufacturer(`${product.name} ${corpus}`).manufacturer ||
+    product.brand ||
+    "";
 
   // 1. Domain Engineering Rules (TECHNICAL_RULES_BY_SKU) matched strictly against live catalog
   const rule = TECHNICAL_RULES_BY_SKU[baseNorm];
@@ -281,12 +415,25 @@ function buildRuleAndTextRelationships(
     for (const companion of rule.mandatoryCompanions) {
       if (!companion.sku) continue;
       const catalogMatch = lookupCatalogProduct(catalogIndex, companion.sku);
-      if (!catalogMatch) continue;
+      if (!catalogMatch) {
+        unverifiedSkus.push(companion.sku);
+        unverifiedItems.push({
+          sku: companion.sku,
+          rawText: companion.name || companion.sku,
+          relationship_type: /חובה/.test(companion.reason) ? "REQUIRED" : "COMPLEMENTARY",
+          reason: "מק״ט מוגדר בכלל טכני אך חסר בקטלוג החי (מילון_לוגיסט)",
+          verification_status: "UNVERIFIED",
+        });
+        continue;
+      }
       const relKey = normalizeSku(catalogMatch.sku);
       if (seenRelSkus.has(relKey)) continue;
       seenRelSkus.add(relKey);
 
       const isMandated = /חובה/.test(companion.reason);
+      // REQUIRED products MUST have a verified official manufacturer or technical doc source
+      const isVerifiedRel = sourceInfo.isOfficialSource && Boolean(sourceInfo.docUrl);
+
       relationships.push({
         id: makeRelationshipId(baseNorm, catalogMatch.sku),
         base_sku: product.sku,
@@ -295,23 +442,18 @@ function buildRuleAndTextRelationships(
         relationship_type: isMandated ? "REQUIRED" : "COMPLEMENTARY",
         relationship_reason: companion.reason,
         application_condition: isMandated
-          ? "חובה הנדסית לפי נוהל היישום של המוצר"
+          ? "חובה הנדסית לפי נוהל היישום של היצרן"
           : "משלים מערכת מומלץ לביצוע תקני",
-        manufacturer_source:
-          detectPreferredManufacturer(`${product.name} ${rule.name}`).manufacturer ||
-          "תקן הנדסי ח. סבן",
-        technical_document_source: product.manufacturerUrl || product.tdsUrl || "",
-        confidence_score: 90,
-        verification_status:
-          product.manufacturerUrl || cloudDoc?.mediaAndDocs.technicalSheetUrl
-            ? "VERIFIED"
-            : "UNVERIFIED",
-        last_verified_at: cloudDoc?.lastVerifiedAt || "",
+        manufacturer_source: detectedMfg || "תקן הנדסי ח. סבן",
+        technical_document_source: sourceInfo.docUrl,
+        confidence_score: isVerifiedRel ? 92 : 65,
+        verification_status: isVerifiedRel ? "VERIFIED" : "UNVERIFIED",
+        last_verified_at: isVerifiedRel ? cloudDoc?.lastVerifiedAt || "" : "",
       });
     }
   }
 
-  // 2. Verified SKU tags embedded in techSpec / enrichedText
+  // 2. Verified SKU tags embedded in structured tags (never blindly infer REQUIRED from random prose)
   const skuTagRe =
     /(?:\[[^\]\n]*\|\s*מק["״']?ט\s*[:#-]?\s*(\d{3,12})\s*\]|(?:מק["״']?ט|SKU)\s*[:#-]?\s*(\d{3,12}))/gi;
   let match: RegExpExecArray | null;
@@ -319,9 +461,19 @@ function buildRuleAndTextRelationships(
     const candidate = normalizeSku(match[1] || match[2] || "");
     if (!candidate || skusMatch(candidate, baseNorm)) continue;
 
+    const localPrefix = corpus.slice(Math.max(0, match.index - 45), match.index);
+    const structuredMandatoryContext = /(?:מוצרי_חובה|חובה_לפני)\s*:\s*[^|]*$/i.test(localPrefix);
+
     const catalogMatch = lookupCatalogProduct(catalogIndex, candidate);
     if (!catalogMatch) {
       if (!unverifiedSkus.includes(candidate)) unverifiedSkus.push(candidate);
+      unverifiedItems.push({
+        sku: candidate,
+        rawText: match[0],
+        relationship_type: structuredMandatoryContext ? "REQUIRED" : "COMPLEMENTARY",
+        reason: "מק״ט לא קיים בקטלוג החי (מילון_לוגיסט)",
+        verification_status: "UNVERIFIED",
+      });
       continue;
     }
 
@@ -330,16 +482,21 @@ function buildRuleAndTextRelationships(
     seenRelSkus.add(relKey);
 
     const primerEval = isPrimerMandatedForSubstrate(product, catalogMatch, corpus);
-    const localWindow = corpus.slice(
-      Math.max(0, match.index - 80),
-      match.index + match[0].length + 40,
-    );
-    const hasMandatoryPhrase =
-      primerEval.mandated || /חובה_לפני|מוצרי_חובה|חובה\s*:|חובת\s+/i.test(localWindow);
-
     const isDepositPallet = relKey === "60060" || relKey === "60002";
+
+    // Strict Fix 2: Do NOT mark as REQUIRED merely because it appears near words in plain text;
+    // require explicit structured mandatory field or verified substrate mandate + official source to verify!
     const relType: RelationshipType =
-      hasMandatoryPhrase || isDepositPallet ? "REQUIRED" : "COMPLEMENTARY";
+      structuredMandatoryContext || primerEval.mandated || isDepositPallet
+        ? "REQUIRED"
+        : "COMPLEMENTARY";
+
+    const hasProvenSource =
+      sourceInfo.isOfficialSource &&
+      Boolean(sourceInfo.docUrl) &&
+      (cloudDoc?.verificationStatus === "VERIFIED" || Boolean(product.manufacturerUrl));
+
+    const verificationStatus: VerificationStatus = hasProvenSource ? "VERIFIED" : "UNVERIFIED";
 
     relationships.push({
       id: makeRelationshipId(baseNorm, catalogMatch.sku),
@@ -353,26 +510,42 @@ function buildRuleAndTextRelationships(
           : "פקדון משטח עץ סבן תקני להעמסה"
         : primerEval.mandated
           ? "מוצר חובה על פי הוראת יצרן לתשתית מוגדרת"
-          : "מוצר משלים משויך במפרט מילון_לוגיסט",
+          : relType === "REQUIRED"
+            ? hasProvenSource
+              ? "מוצר חובה מאומת בהוראת יצרן"
+              : "נטען כחובה בטקסט — חסר מקור יצרן רשמי לאימות"
+            : "מוצר משלים משויך באינדקס מילון_לוגיסט",
       application_condition:
         primerEval.condition ||
         (relType === "REQUIRED"
-          ? "חובה ביישום המערכת לפי הנחיות היצרן"
+          ? hasProvenSource
+            ? "חובה ביישום המערכת לפי הנחיות היצרן"
+            : "דרוש אימות מקור יצרן לפני קביעת חובה"
           : "מומלץ להשלמת מערכת העבודה"),
-      manufacturer_source:
-        cloudDoc?.manufacturer ||
-        detectPreferredManufacturer(`${product.name} ${corpus}`).manufacturer ||
-        product.brand ||
-        "",
-      technical_document_source:
-        cloudDoc?.mediaAndDocs.technicalSheetUrl || product.manufacturerUrl || product.tdsUrl || "",
-      confidence_score: cloudDoc?.verificationStatus === "VERIFIED" ? 92 : 76,
-      verification_status: cloudDoc?.verificationStatus === "VERIFIED" ? "VERIFIED" : "UNVERIFIED",
-      last_verified_at: cloudDoc?.lastVerifiedAt || "",
+      manufacturer_source: detectedMfg,
+      technical_document_source: sourceInfo.docUrl,
+      confidence_score: verificationStatus === "VERIFIED" ? 92 : 62,
+      verification_status: verificationStatus,
+      last_verified_at: verificationStatus === "VERIFIED" ? cloudDoc?.lastVerifiedAt || "" : "",
     });
   }
 
-  return { relationships, unverifiedSkus };
+  for (const rel of relationships) {
+    if (rel.verification_status !== "VERIFIED") {
+      unverifiedItems.push({
+        sku: rel.related_sku,
+        rawText: `${rel.related_name} (${rel.related_sku})`,
+        relationship_type: rel.relationship_type === "REQUIRED" ? "REQUIRED" : "COMPLEMENTARY",
+        reason:
+          rel.relationship_type === "REQUIRED" && !sourceInfo.isOfficialSource
+            ? "מוצר חובה ללא מקור יצרן רשמי או הוראת יישום מאומתת"
+            : "קשר מוצר ממתין לאימות מקור יצרן",
+        verification_status: "UNVERIFIED",
+      });
+    }
+  }
+
+  return { relationships, unverifiedSkus, unverifiedItems };
 }
 
 export function resolveProductRelationships(params: {
@@ -385,6 +558,7 @@ export function resolveProductRelationships(params: {
   complementary: ProductRelationship[];
   all: ProductRelationship[];
   unverifiedSkus: string[];
+  unverifiedItems: UnverifiedProductItem[];
 } {
   const { product, catalogIndex, storedRelationships = [], cloudDoc } = params;
   const baseNorm = normalizeSku(product.sku);
@@ -401,12 +575,11 @@ export function resolveProductRelationships(params: {
     mergedMap.set(normalizeSku(rel.related_sku), rel);
   }
   for (const stored of sanitizedStored) {
-    // Do not allow UNVERIFIED stored entry to overwrite a VERIFIED one accidentally unless explicitly edited
     const existing = mergedMap.get(normalizeSku(stored.related_sku));
     if (
       existing &&
       existing.verification_status === "VERIFIED" &&
-      stored.verification_status === "UNVERIFIED"
+      stored.verification_status !== "VERIFIED"
     ) {
       continue;
     }
@@ -418,11 +591,31 @@ export function resolveProductRelationships(params: {
     return Boolean(target);
   });
 
+  const unverifiedItemsMap = new Map<string, UnverifiedProductItem>();
+  for (const item of derived.unverifiedItems) {
+    unverifiedItemsMap.set(`${item.relationship_type}:${item.sku || item.rawText}`, item);
+  }
+  for (const rel of all) {
+    if (rel.verification_status !== "VERIFIED") {
+      unverifiedItemsMap.set(`${rel.relationship_type}:${rel.related_sku}`, {
+        sku: rel.related_sku,
+        rawText: `${rel.related_name} (${rel.related_sku})`,
+        relationship_type: rel.relationship_type === "REQUIRED" ? "REQUIRED" : "COMPLEMENTARY",
+        reason:
+          rel.relationship_type === "REQUIRED"
+            ? "מוצר חובה ללא מקור יצרן רשמי או הוראת יישום מאומתת"
+            : "מוצר משלים ממתין לאימות",
+        verification_status: "UNVERIFIED",
+      });
+    }
+  }
+
   return {
     required: all.filter((r) => r.relationship_type === "REQUIRED"),
     complementary: all.filter((r) => r.relationship_type === "COMPLEMENTARY"),
     all,
     unverifiedSkus: derived.unverifiedSkus,
+    unverifiedItems: Array.from(unverifiedItemsMap.values()),
   };
 }
 

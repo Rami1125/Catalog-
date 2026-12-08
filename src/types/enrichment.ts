@@ -2,6 +2,9 @@ export type RelationshipType = "BASE" | "REQUIRED" | "COMPLEMENTARY";
 
 export type VerificationStatus = "VERIFIED" | "UNVERIFIED" | "NEEDS_REVIEW";
 
+export type FieldAuditStatus =
+  "NOT_APPLICABLE" | "MISSING" | "UNVERIFIED" | "CONFLICT" | "VERIFIED";
+
 export type EnrichmentWorkflowStatus = "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED";
 
 export type FieldRelevanceStatus = "APPLICABLE" | "NOT_APPLICABLE";
@@ -16,6 +19,55 @@ export type EnrichmentScoreComponentKey =
   | "sources_verification"
   | "media"
   | "sales_slang";
+
+export interface FiveTonLogisticsResult {
+  isValidWeight: boolean;
+  weightKg: number | null;
+  palletMaxUnits: number | null;
+  firstCraneUnit: number | null;
+  truckTypeUnder5Tons: string;
+  truckTypeOver5Tons: string;
+  note: string;
+  errorReason?: string;
+}
+
+export interface MediaVerificationDetail {
+  status: "VERIFIED" | "UNVERIFIED" | "MISSING";
+  url: string;
+  isDirectValidUrl: boolean;
+  matchesProduct: boolean;
+  isOfficialSource: boolean;
+  sourceDomain: string;
+  reason: string;
+}
+
+export interface ProductMediaVerification {
+  image: MediaVerificationDetail;
+  video: MediaVerificationDetail;
+}
+
+export interface BaseProductInfo {
+  sku: string;
+  name: string;
+  category: string;
+  unitLabel: string;
+  weightKg: number | null;
+  relationship_type: "BASE";
+}
+
+export interface UnverifiedProductItem {
+  sku?: string;
+  rawText: string;
+  relationship_type: "REQUIRED" | "COMPLEMENTARY";
+  reason: string;
+  verification_status: "UNVERIFIED";
+}
+
+export interface FieldStatusRecord {
+  status: FieldAuditStatus;
+  label: string;
+  reason: string;
+}
 
 export interface EnrichmentStep1Identity {
   manufacturer: string;
@@ -43,6 +95,8 @@ export interface EnrichmentStep3Logistics {
   weightSourceNote: string;
   palletUnitsCount: string;
   unitsToFiveTons: number | null;
+  palletMaxUnits?: number | null;
+  firstCraneUnit?: number | null;
   fiveTonTruckRule: string;
   requiresCraneAlert: boolean;
 }
@@ -125,14 +179,18 @@ export interface WeightedScoreComponent {
   completenessPct: number;
   verified: boolean;
   applicable: boolean;
+  status?: FieldAuditStatus;
   reason: string;
 }
 
 export interface WeightedKnowledgeBreakdown {
   completenessScore: number; // 0-100: how filled out applicable fields are
   sourceReliabilityScore: number; // 0-100: quality & verification of official sources
+  sourceVerificationScore: number; // 0-100: alias for official source verification score
   relationshipMatchScore: number; // 0-100: catalog-verified required/complementary accuracy
+  productRelationshipScore: number; // 0-100: alias for catalog-verified relationship score
   totalScore: number; // 0-100 weighted across 9 pillars; 100 only if all applicable are complete & verified
+  finalKnowledgeScore: number; // 0-100 explicit final score
   allApplicableVerified: boolean;
   components: WeightedScoreComponent[];
 }

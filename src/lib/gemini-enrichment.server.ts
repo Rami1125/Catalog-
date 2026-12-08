@@ -18,7 +18,12 @@ import type {
   ValidatedComplementaryProduct,
   VerificationStatus,
 } from "@/types/enrichment";
-import { detectPreferredManufacturer, extractDomainFromUrl } from "./product-relationships";
+import { computeFiveTonLogistics } from "./enrichment-metrics";
+import {
+  detectPreferredManufacturer,
+  extractDomainFromUrl,
+  isOfficialManufacturerSource,
+} from "./product-relationships";
 import { normalizeSku, skusMatch, type Product } from "./sku";
 
 export type {
@@ -401,7 +406,8 @@ ${catalogIndex}
   const fallbackWeight =
     typeof product.unitWeightKg === "number" && product.unitWeightKg > 0 ? product.unitWeightKg : 0;
   const weightKg = asPositiveWeight(rawStep3["weightKg"], fallbackWeight);
-  const unitsToFiveTons = weightKg > 0 ? Math.ceil(5000 / weightKg) : null;
+  const fiveTon = computeFiveTonLogistics(weightKg);
+  const unitsToFiveTons = fiveTon.firstCraneUnit;
   const requiresCraneAlert = weightKg >= 1000;
 
   const firstVerifiedUrl = groundingSources[0]?.uri || "";
@@ -427,7 +433,12 @@ ${catalogIndex}
   const step1Identity: EnrichmentStep1Identity = {
     manufacturer: manufacturer || "נדרש אימות יצרן",
     manufacturerConfidence,
-    manufacturerVerified: Boolean(manufacturer && manufacturerUrl && groundingSources.length > 0),
+    manufacturerVerified: Boolean(
+      manufacturer &&
+      manufacturerUrl &&
+      groundingSources.length > 0 &&
+      isOfficialManufacturerSource(technicalSheetUrl || manufacturerUrl, manufacturer).isOfficial,
+    ),
     productLine: asString(rawStep1["productLine"], product.category || ""),
     unitOfMeasure: asString(rawStep1["unitOfMeasure"], product.unitLabel || "יחידה"),
     hebrewSlang: asStringArray(rawStep1["hebrewSlang"]),
@@ -445,16 +456,17 @@ ${catalogIndex}
     sourceDomain,
   };
 
-  const defaultTruckRule =
-    unitsToFiveTons !== null
-      ? `משקל יחידה ${weightKg} ק"ג — החל מ-${unitsToFiveTons.toLocaleString()} יחידות (מעל 5,000 ק"ג) חובה לשבץ משאית מנוף (חכמת); עד 5 טון ניתן במשאית פלטה (עלי).`
-      : 'עד 5,000 ק"ג (5 טון) משאית פלטה (עלי); מעל 5 טון חובה משאית מנוף (חכמת).';
+  const defaultTruckRule = fiveTon.isValidWeight
+    ? fiveTon.note
+    : 'עד 5,000 ק"ג (5 טון) משאית פלטה (עלי); מעל 5 טון חובה משאית מנוף (חכמת).';
 
   const step3Logistics: EnrichmentStep3Logistics = {
     weightKg,
     weightSourceNote: asString(rawStep3["weightSourceNote"]),
     palletUnitsCount: asString(rawStep3["palletUnitsCount"], "ללא נתון משטח"),
     unitsToFiveTons,
+    palletMaxUnits: fiveTon.palletMaxUnits,
+    firstCraneUnit: fiveTon.firstCraneUnit,
     fiveTonTruckRule: asString(rawStep3["fiveTonTruckRule"], defaultTruckRule),
     requiresCraneAlert,
   };
@@ -477,7 +489,12 @@ ${catalogIndex}
     mandatoryPreSteps,
   };
 
-  const hasGroundedSource = groundingSources.length > 0 && Boolean(manufacturerUrl);
+  const officialCheck = isOfficialManufacturerSource(
+    technicalSheetUrl || manufacturerUrl,
+    `${manufacturer} ${product.name}`,
+  );
+  const hasGroundedSource =
+    groundingSources.length > 0 && Boolean(manufacturerUrl) && officialCheck.isOfficial;
   const verificationStatus: VerificationStatus = hasGroundedSource ? "VERIFIED" : "UNVERIFIED";
 
   // Validate BOTH requiredSkus and matchedSkus strictly against live מילון_לוגיסט catalog

@@ -153,22 +153,17 @@ export function NoaAiPreviewCard({
             </h3>
             <div className="flex items-center gap-3 mt-1 text-[11px] text-slate-600 tabular-nums flex-wrap">
               <span>
-                שלמות מידע:{" "}
-                <strong className="text-[#0f172a]">{metrics.weighted.completenessScore}%</strong>
+                שלמות מידע: <strong className="text-[#0f172a]">{metrics.completenessScore}%</strong>
               </span>
               <span>·</span>
               <span>
-                אמינות מקורות:{" "}
-                <strong className="text-[#0f172a]">
-                  {metrics.weighted.sourceReliabilityScore}%
-                </strong>
+                אימות מקורות:{" "}
+                <strong className="text-[#0f172a]">{metrics.sourceVerificationScore}%</strong>
               </span>
               <span>·</span>
               <span>
-                התאמת מוצרים:{" "}
-                <strong className="text-[#0f172a]">
-                  {metrics.weighted.relationshipMatchScore}%
-                </strong>
+                קשרי מוצרים:{" "}
+                <strong className="text-[#0f172a]">{metrics.productRelationshipScore}%</strong>
               </span>
               <span>·</span>
               <span
@@ -178,7 +173,7 @@ export function NoaAiPreviewCard({
               >
                 {metrics.verificationStatus === "VERIFIED"
                   ? "מאומת מקור יצרן"
-                  : "ממתין לאימות יצרן"}
+                  : "UNVERIFIED — ממתין לאימות יצרן רשמי"}
               </span>
             </div>
           </div>
@@ -195,32 +190,47 @@ export function NoaAiPreviewCard({
               </button>
             )}
             <span className={`px-3 py-1.5 rounded-xl text-sm font-black tabular-nums ${scoreTone}`}>
-              {metrics.score}% משוקלל
+              {metrics.finalKnowledgeScore}% ציון סופי
             </span>
           </div>
         </div>
+
+        {metrics.conflicts.length > 0 && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-[11px] text-rose-800 space-y-0.5">
+            <strong className="font-black flex items-center gap-1">
+              <AlertTriangle className="size-3.5 shrink-0" /> זוהו סתירות / בעיות תקינות (CONFLICT):
+            </strong>
+            {metrics.conflicts.map((c) => (
+              <p key={c}>• {c}</p>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
           {metrics.weighted.components.map((comp) => (
             <div
               key={comp.key}
               className={`rounded-xl border p-2.5 flex flex-col justify-between gap-1.5 ${
-                !comp.applicable
+                comp.status === "NOT_APPLICABLE" || !comp.applicable
                   ? "bg-slate-50 border-slate-200 text-slate-500"
-                  : comp.completenessPct >= 100 && comp.verified
-                    ? "bg-emerald-50/60 border-emerald-200 text-emerald-950"
-                    : comp.completenessPct > 0
-                      ? "bg-amber-50/60 border-amber-200 text-amber-950"
-                      : "bg-rose-50/50 border-rose-200 text-rose-950"
+                  : comp.status === "CONFLICT"
+                    ? "bg-rose-50 border-rose-300 text-rose-950"
+                    : comp.status === "VERIFIED"
+                      ? "bg-emerald-50/60 border-emerald-200 text-emerald-950"
+                      : comp.status === "UNVERIFIED"
+                        ? "bg-amber-50/60 border-amber-200 text-amber-950"
+                        : "bg-rose-50/50 border-rose-200 text-rose-950"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span className="font-bold truncate">{comp.label}</span>
-                <span className="font-mono font-black tabular-nums shrink-0">
-                  {comp.applicable ? `${comp.earnedPct}/${comp.weightPct}%` : "N/A"}
+                <span className="font-mono font-black tabular-nums shrink-0 text-[10px]">
+                  {comp.applicable
+                    ? `${comp.earnedPct}/${comp.weightPct}% · ${comp.status || "MISSING"}`
+                    : "NOT_APPLICABLE"}
                 </span>
               </div>
-              <p className="text-[10px] opacity-80 line-clamp-1" title={comp.reason}>
+              <p className="text-[10px] opacity-80 line-clamp-2" title={comp.reason}>
                 {comp.reason}
               </p>
               {onToggleNotApplicable && (
@@ -229,7 +239,7 @@ export function NoaAiPreviewCard({
                   onClick={() => onToggleNotApplicable(product.sku, comp.key)}
                   className="self-start text-[10px] font-bold underline opacity-80 hover:opacity-100 cursor-pointer"
                 >
-                  {comp.applicable ? "סמן כ-לא רלוונטי (N/A)" : "החזר לחישוב פעיל"}
+                  {comp.applicable ? "סמן כ-לא רלוונטי (NOT_APPLICABLE)" : "החזר לחישוב פעיל"}
                 </button>
               )}
             </div>
@@ -284,23 +294,41 @@ export function NoaAiPreviewCard({
 
             <span
               className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold ${
-                metrics.flags.hasImage
+                metrics.mediaVerification.image.status === "VERIFIED"
                   ? "bg-emerald-500/20 text-emerald-300"
-                  : "bg-slate-800 text-slate-400"
+                  : metrics.mediaVerification.image.status === "UNVERIFIED"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "bg-slate-800 text-slate-400"
               }`}
+              title={metrics.mediaVerification.image.reason}
             >
               <ImageIcon className="size-3" />
-              <span>{metrics.flags.hasImage ? "תמונה" : "ללא תמונה"}</span>
+              <span>
+                {metrics.mediaVerification.image.status === "VERIFIED"
+                  ? "תמונה מאומתת"
+                  : metrics.mediaVerification.image.status === "UNVERIFIED"
+                    ? "תמונה UNVERIFIED"
+                    : "ללא תמונה"}
+              </span>
             </span>
             <span
               className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold ${
-                metrics.flags.hasVideo
+                metrics.mediaVerification.video.status === "VERIFIED"
                   ? "bg-emerald-500/20 text-emerald-300"
-                  : "bg-slate-800 text-slate-400"
+                  : metrics.mediaVerification.video.status === "UNVERIFIED"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "bg-slate-800 text-slate-400"
               }`}
+              title={metrics.mediaVerification.video.reason}
             >
               <Film className="size-3" />
-              <span>{metrics.flags.hasVideo ? "סרטון" : "ללא סרטון"}</span>
+              <span>
+                {metrics.mediaVerification.video.status === "VERIFIED"
+                  ? "סרטון מאומת"
+                  : metrics.mediaVerification.video.status === "UNVERIFIED"
+                    ? "סרטון UNVERIFIED"
+                    : "ללא סרטון"}
+              </span>
             </span>
           </div>
         </div>

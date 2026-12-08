@@ -59,6 +59,7 @@ import {
   buildCatalogIndex,
   extractDomainFromUrl,
   findSmartComplementsForProduct,
+  isOfficialManufacturerSource,
   makeRelationshipId,
   type SmartComplementSolution,
 } from "@/lib/product-relationships";
@@ -704,7 +705,11 @@ export function KnowledgeEnrichmentWorkspace({
         existingDoc?.mediaAndDocs.technicalSheetUrl ||
         prod?.manufacturerUrl ||
         "";
-      const hasVerifiedUrl = Boolean(sourceUrl.startsWith("http"));
+      const officialCheck = isOfficialManufacturerSource(
+        sourceUrl,
+        `${payload.manufacturer || ""} ${prod?.name || ""}`,
+      );
+      const hasVerifiedUrl = officialCheck.isOfficial;
       const nowIso = new Date().toISOString();
 
       const nextDoc: ProductCloudEnrichmentDoc = {
@@ -719,12 +724,10 @@ export function KnowledgeEnrichmentWorkspace({
             payload.installationGuideUrl?.trim() ||
             existingDoc?.mediaAndDocs.installationGuideUrl ||
             "",
-          sourceDomain: extractDomainFromUrl(sourceUrl),
+          sourceDomain: officialCheck.domain || extractDomainFromUrl(sourceUrl),
           verifiedAt: hasVerifiedUrl ? nowIso : existingDoc?.mediaAndDocs.verifiedAt || "",
         },
-        verificationStatus: hasVerifiedUrl
-          ? "VERIFIED"
-          : existingDoc?.verificationStatus || "UNVERIFIED",
+        verificationStatus: hasVerifiedUrl ? "VERIFIED" : "UNVERIFIED",
         workflowStatus: targetWorkflow,
         notApplicableFields: existingDoc?.notApplicableFields || [],
         weightKg: payload.weightKg,
@@ -1087,11 +1090,15 @@ export function KnowledgeEnrichmentWorkspace({
       const prod = products.find((p) => skusMatch(p.sku, normBase));
       if (!prod) return;
       const existingRels = relationshipsByBaseSku[normBase] || [];
+      const officialRelSource = isOfficialManufacturerSource(
+        rel.technical_document_source || prod.manufacturerUrl || "",
+        `${rel.manufacturer_source} ${prod.name}`,
+      ).isOfficial;
       const updatedRel: ProductRelationship = {
         ...rel,
         relationship_type: asType,
-        verification_status: "VERIFIED",
-        last_verified_at: new Date().toISOString(),
+        verification_status: officialRelSource ? "VERIFIED" : "UNVERIFIED",
+        last_verified_at: officialRelSource ? new Date().toISOString() : "",
       };
       const mergedRels = [
         ...existingRels.filter((r) => !skusMatch(r.related_sku, rel.related_sku)),
@@ -1452,14 +1459,15 @@ export function KnowledgeEnrichmentWorkspace({
             className="text-right rounded-2xl bg-[#0f172a] hover:bg-slate-900 text-white p-3.5 transition-all cursor-pointer border border-slate-800"
           >
             <span className="text-[11px] font-bold text-slate-300 block">
-              ציון ידע משוקלל ({activeCategoryStats.category})
+              ציון ידע קטגוריה ({activeCategoryStats.category})
             </span>
             <strong className="text-2xl font-black text-[#f59e0b] tabular-nums block mt-0.5">
-              {activeCategoryStats.avgScore}%
+              {activeCategoryStats.categoryKnowledgeScore}%
             </strong>
             <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-1 tabular-nums">
               <span>{activeCategoryStats.totalSkus.toLocaleString()} מק״טים</span>
-              <span>· {activeCategoryStats.withGapsCount.toLocaleString()} עם חוסרים</span>
+              <span>· 100%: {activeCategoryStats.productsAt100Percent}</span>
+              <span>· מקור: {activeCategoryStats.categorySourceScore}%</span>
             </span>
           </button>
 
@@ -1468,13 +1476,17 @@ export function KnowledgeEnrichmentWorkspace({
             onClick={() => navigateToMissingGap("all", false)}
             className="text-right rounded-2xl bg-white hover:border-[#047857] border border-slate-200 p-3.5 transition-all cursor-pointer"
           >
-            <span className="text-[11px] font-bold text-emerald-700 block">ידע מלא ומאומת</span>
+            <span className="text-[11px] font-bold text-emerald-700 block">
+              מאומתים / לא מאומתים
+            </span>
             <strong className="text-2xl font-black text-[#047857] tabular-nums block mt-0.5">
-              {activeCategoryStats.verifiedFullKnowledgeCount.toLocaleString()}
+              {activeCategoryStats.verifiedProducts.toLocaleString()} /{" "}
+              <span className="text-amber-600">
+                {activeCategoryStats.unverifiedProducts.toLocaleString()}
+              </span>
             </strong>
             <span className="text-[10px] text-slate-500 block mt-1 tabular-nums">
-              התקדמות {activeCategoryStats.enrichmentProgressPct}% ·{" "}
-              {activeCategoryStats.verifiedManufacturerSourcesCount} מקורות יצרן
+              {activeCategoryStats.verifiedManufacturerSourcesCount} מקורות יצרן רשמיים
             </span>
           </button>
 
@@ -1513,9 +1525,10 @@ export function KnowledgeEnrichmentWorkspace({
               <ArrowDownLeft className="size-3" />
             </span>
             <strong className="text-xl font-black text-rose-600 tabular-nums block mt-0.5">
-              {activeCategoryStats.missingRelationshipsCount.toLocaleString()}
+              {activeCategoryStats.missingMandatoryRelationships.toLocaleString()} /{" "}
+              {activeCategoryStats.missingComplementaryRelationships.toLocaleString()}
             </strong>
-            <span className="text-[10px] text-slate-500">מוצרי חובה / משלימים חסרים</span>
+            <span className="text-[10px] text-slate-500">חסרי קשרי חובה / משלימים</span>
           </button>
 
           <button
@@ -1914,6 +1927,9 @@ export function KnowledgeEnrichmentWorkspace({
             onSelectSku={(sku) => {
               setBaseContextStack([]);
               setSelectedSku(sku);
+              window.requestAnimationFrame(() => {
+                inspectorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              });
             }}
             onInspectRelatedSku={inspectRelatedSku}
             onToggleCheck={(sku) => setCheckedSkus((prev) => ({ ...prev, [sku]: !prev[sku] }))}
